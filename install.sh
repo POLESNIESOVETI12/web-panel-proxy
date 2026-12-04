@@ -23,7 +23,7 @@ main() {
     [[ $# -le 1 ]] || { usage >&2; exit 1; }
     ref="${1:-${WEB_PANEL_PROXY_REF:-}}"
     if [[ -n "$ref" && ! "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        die 'Укажите стабильный тег в формате vX.Y.Z, например v3.0.2.'
+        die 'Укажите стабильный тег в формате vX.Y.Z, например v3.0.3.'
     fi
     [[ ${EUID:-1} -eq 0 ]] || die 'Запустите установщик от root.'
 
@@ -41,7 +41,7 @@ main() {
     fi
 
     printf 'WEB PANEL PROXY %s — загрузка с GitHub…\n' "$ref"
-    install_dir="$(mktemp -d /tmp/web-panel-proxy-install.XXXXXX)"
+    install_dir="$(mktemp -d "${TMPDIR:-/var/tmp}/web-panel-proxy-install.XXXXXX")"
     # Expand the quoted path when setting the EXIT trap, while it is in scope.
     trap "rm -rf -- $(printf '%q' "$install_dir")" EXIT
     git_release -c init.defaultBranch=main init -q "$install_dir"
