@@ -1,46 +1,56 @@
 #!/usr/bin/env bash
-# Public one-command bootstrapper for WEB PANEL PROXY V 2.9.1.
+# GitHub installer entry point for WEB PANEL PROXY.
 set -Eeuo pipefail
 umask 077
 
-# Public downloads must never prompt for credentials or inherit URL rewrites
-# from a root account's Git configuration.
-export GIT_TERMINAL_PROMPT=0
-export GIT_CONFIG_NOSYSTEM=1
-export GIT_CONFIG_GLOBAL=/dev/null
-
 REPOSITORY="https://github.com/POLESNIESOVETI12/web-panel-proxy.git"
-RELEASE_REF="${WEB_PANEL_PROXY_REF:-v2.9.1}"
 
-die() { echo "ERROR: $*" >&2; exit 1; }
-[[ ${EUID:-1} -eq 0 ]] || die "Run this command with sudo or as root."
+die() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
+usage() { printf 'Использование: bash install.sh [vX.Y.Z]\nБез аргументов устанавливается последний стабильный релиз.\n'; }
 
-# When launched from a complete ZIP, install that package, not an older tag.
-# With `bash -c "$(curl ...)"` there is no script file; never trust unrelated
-# files from the caller's current directory in that mode.
-SCRIPT_SOURCE="${BASH_SOURCE[0]:-}"
-LOCAL_BASE=""
-if [[ -n "$SCRIPT_SOURCE" && -f "$SCRIPT_SOURCE" ]]; then
-    LOCAL_BASE="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd)"
-fi
-if [[ -n "$LOCAL_BASE" && -s "$LOCAL_BASE/install-final.sh" && -s "$LOCAL_BASE/wpp_subscriptions.py" ]]; then
-    exec bash "$LOCAL_BASE/install-final.sh"
-fi
+git_release() {
+    GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false \
+        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=0 \
+        git -c credential.helper= "$@"
+}
 
-echo "WEB PANEL PROXY V 2.9.1 — downloading installation files..."
+main() {
+    local ref tags install_dir
+    if [[ $# == 1 && ( "$1" == --help || "$1" == -h ) ]]; then
+        usage
+        return
+    fi
+    [[ $# -le 1 ]] || { usage >&2; exit 1; }
+    ref="${1:-${WEB_PANEL_PROXY_REF:-}}"
+    if [[ -n "$ref" && ! "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        die 'Укажите стабильный тег в формате vX.Y.Z, например v3.0.2.'
+    fi
+    [[ ${EUID:-1} -eq 0 ]] || die 'Запустите установщик от root.'
 
-if ! command -v git >/dev/null 2>&1; then
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get -o DPkg::Lock::Timeout=600 update
-    apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends git ca-certificates
-fi
+    if ! command -v git >/dev/null 2>&1; then
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get -o DPkg::Lock::Timeout=600 update
+        apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends git ca-certificates
+    fi
 
-INSTALL_WORK="$(mktemp -d /tmp/web-panel-proxy-install.XXXXXX)"
-cleanup() { rm -rf "$INSTALL_WORK"; }
-trap cleanup EXIT
+    if [[ -z "$ref" ]]; then
+        tags="$(git_release ls-remote --tags --refs "$REPOSITORY" 'v[0-9]*')" ||
+            die 'Не удалось прочитать список релизов GitHub.'
+        ref="$(printf '%s\n' "$tags" | awk -F/ '$3 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ {print $3}' | sort -V | tail -n 1)"
+        [[ -n "$ref" ]] || die 'На GitHub не найдено стабильных релизов.'
+    fi
 
-git clone --depth 1 --branch "$RELEASE_REF" "$REPOSITORY" "$INSTALL_WORK/source"
-[[ -f "$INSTALL_WORK/source/install-final.sh" ]] || die "Downloaded installation package is incomplete."
+    printf 'WEB PANEL PROXY %s — загрузка с GitHub…\n' "$ref"
+    install_dir="$(mktemp -d /tmp/web-panel-proxy-install.XXXXXX)"
+    # Expand the quoted path when setting the EXIT trap, while it is in scope.
+    trap "rm -rf -- $(printf '%q' "$install_dir")" EXIT
+    git_release -c init.defaultBranch=main init -q "$install_dir"
+    git_release -C "$install_dir" fetch --quiet --no-tags --depth 1 "$REPOSITORY" "refs/tags/$ref" ||
+        die "Не удалось скачать тег $ref. Проверьте версию и доступ к GitHub."
+    git_release -C "$install_dir" checkout --quiet --detach FETCH_HEAD
+    [[ -s "$install_dir/install-final.sh" ]] ||
+        die "Тег $ref не содержит полный установщик."
+    bash "$install_dir/install-final.sh"
+}
 
-chmod 0700 "$INSTALL_WORK/source"/*.sh
-bash "$INSTALL_WORK/source/install-final.sh"
+main "$@"

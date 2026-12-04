@@ -2,7 +2,7 @@
   <img src="panel-logo.png" alt="WEB PANEL PROXY" width="190">
 </p>
 
-<h1 align="center">WEB PANEL PROXY 3.0.1</h1>
+<h1 align="center">WEB PANEL PROXY 3.0.2</h1>
 
 WEB PANEL PROXY — панель для управления прокси и VPN на своём VPS. В ней можно выдавать подписки и отдельные профили, управлять доступом и смотреть статистику трафика.
 
@@ -20,34 +20,38 @@ WEB PANEL PROXY — панель для управления прокси и VPN
 - Публичный IPv4 или домен с A-записью на этот IPv4. Если DNS-провайдер предлагает проксирование, выберите «Только DNS» для домена панели.
 - Свободный входящий `443/tcp`. Откройте его и в файрволе VPS-провайдера, если он включён.
 
-## Чистая установка с GitHub
+## Быстрый старт
 
-### Способ 1. Скачать установщик через curl
+На чистом VPS выполните команду от `root` в оболочке Bash. Если `curl` отсутствует, установите его через `apt-get update && apt-get install -y curl ca-certificates`.
 
-На VPS выполните команду от `root`.
-
-```bash
-wpp_tmp=$(mktemp -d) &&
-curl -fsSLo "$wpp_tmp/install.sh" https://raw.githubusercontent.com/POLESNIESOVETI12/web-panel-proxy/v3.0.1/install.sh &&
-WEB_PANEL_PROXY_REF=v3.0.1 bash "$wpp_tmp/install.sh"
-```
-
-Команда скачивает небольшой установщик и запускает его после завершения загрузки. Установщик сам получает файлы тега `v3.0.1` с GitHub. Если `curl` отсутствует, установите его командой `apt-get update && apt-get install -y curl ca-certificates`.
-
-### Способ 2. Скачать исходники через Git
-
-Этот способ подходит, если вы хотите открыть файлы релиза перед установкой. Если `git` отсутствует, выполните `apt-get update && apt-get install -y git ca-certificates`.
+### Последняя стабильная версия
 
 ```bash
-wpp_src=$(mktemp -d) &&
-git clone --depth 1 --branch v3.0.1 https://github.com/POLESNIESOVETI12/web-panel-proxy.git "$wpp_src"
+wpp=$(curl -fsSL https://raw.githubusercontent.com/POLESNIESOVETI12/web-panel-proxy/main/install.sh) && bash -c "$wpp" --
 ```
 
-В той же SSH-сессии запустите установку после успешного скачивания.
+### Конкретная стабильная версия
+
+Передайте тег в конце команды. Команда ниже устанавливает 3.0.2.
 
 ```bash
-bash "${wpp_src:?Сначала скачайте исходники}/install-final.sh"
+wpp=$(curl -fsSL https://raw.githubusercontent.com/POLESNIESOVETI12/web-panel-proxy/main/install.sh) && bash -c "$wpp" -- v3.0.2
 ```
+
+Установщик запускается после завершения загрузки и скачивает файлы выбранного тега с GitHub.
+
+<details>
+<summary>Установка после просмотра исходников</summary>
+
+Если `git` отсутствует, выполните `apt-get update && apt-get install -y git ca-certificates`.
+
+```bash
+git clone --depth 1 --branch v3.0.2 https://github.com/POLESNIESOVETI12/web-panel-proxy.git wpp-3.0.2
+```
+
+После просмотра файлов запустите `bash wpp-3.0.2/install-final.sh` из той же папки, где выполнили команду загрузки.
+
+</details>
 
 ### Настройка после запуска установщика
 
@@ -81,7 +85,7 @@ bash "${wpp_src:?Сначала скачайте исходники}/install-fin
 На сервере с установленной панелью выполните от `root`.
 
 ```bash
-/usr/local/sbin/web-panel-proxy-update --ref v3.0.1
+/usr/local/sbin/web-panel-proxy-update --ref v3.0.2
 ```
 
 Для выбора другой опубликованной версии откройте раздел **Обновления** в панели. Перед обновлением можно скачать резервную копию через **Настройки**. Копия содержит данные доступа, храните её в защищённом месте.
