@@ -12,26 +12,23 @@
 - Управление пользователями, ключами, трафиком и лимитами устройств. Объединение нескольких VPS в одну подписку через раздел «Ноды».
 - Резервные копии настроек и обновление с автоматическим откатом при ошибке.
 
-## Установка
+## Установка с GitHub
 
 Нужен чистый VPS `x86_64` с Ubuntu 22.04 или новее либо Debian 12 или новее, доступом `root` и открытым `443/tcp`. Подойдёт домен с A-записью на VPS или публичный IPv4 сервера. [Аренда VPS](https://play2go.cloud/?ref_id=m1o4quWG0sE)
 
-Скачайте `WEB-PANEL-PROXY-V-3.0.1-RELEASE.zip` со страницы релиза [GitHub](https://github.com/POLESNIESOVETI12/web-panel-proxy/releases/tag/v3.0.1) или [GitLab](https://gitlab.com/POLESNIESOVETI12/web-panel-proxy/-/releases/v3.0.1). Загрузите архив в `/root` и выполните от `root`.
+Выполните на чистом VPS от `root`.
 
 ```bash
-apt-get -o DPkg::Lock::Timeout=600 install -y unzip &&
-cd /root &&
-d=$(mktemp -d /root/wpp-3.0.1-install.XXXXXX) &&
-unzip -q WEB-PANEL-PROXY-V-3.0.1-RELEASE.zip -d "$d" &&
-cd "$d" &&
-bash install-final.sh
+apt-get update &&
+apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends git ca-certificates &&
+wpp_dir=$(mktemp -d /root/wpp-install.XXXXXX) &&
+git clone --depth 1 --branch v3.0.1 https://github.com/POLESNIESOVETI12/web-panel-proxy.git "$wpp_dir" &&
+bash "$wpp_dir/install-final.sh"
 ```
 
 В режиме по IP для VLESS REALITY откройте `8443/tcp`. CDN, NaiveProxy, «Ноды» и каскад между панелями требуют домен. Чтобы подключить его позже, направьте A-запись на VPS и откройте **Настройки → Домен панели**.
 
-## Обновление
-
-### Через GitHub
+## Обновление с GitHub
 
 На сервере с установленной панелью выполните от `root`.
 
@@ -40,18 +37,6 @@ bash install-final.sh
 ```
 
 Команда загружает исходники тега [v3.0.1](https://github.com/POLESNIESOVETI12/web-panel-proxy/tree/v3.0.1).
-
-### Из ZIP
-
-На сервере с установленной панелью загрузите тот же ZIP в `/root` и выполните от `root`.
-
-```bash
-cd /root &&
-d=$(mktemp -d /root/wpp-3.0.1-update.XXXXXX) &&
-unzip -q WEB-PANEL-PROXY-V-3.0.1-RELEASE.zip -d "$d" &&
-cd "$d" &&
-bash update.sh --local
-```
 
 ## Проверка каскада AmneziaWG
 
