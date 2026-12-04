@@ -85,7 +85,8 @@ class DirectRouting(unittest.TestCase):
                      and node.name in ('direct_profile_token', 'direct_profile_url', 'direct_profile_config')]
         handler = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'Handler')
         methods = [node for node in handler.body if isinstance(node, ast.FunctionDef)
-                   and node.name in ('do_GET', 'serve_direct_profile', 'send_data', 'send_png', 'send_html')]
+                   and node.name in ('do_GET', 'serve_direct_profile', 'send_data', 'send_png', 'send_html',
+                                     'redirect', 'require_panel_session')]
         subset = ast.ClassDef(name='Handler', bases=handler.bases, keywords=[], body=methods, decorator_list=[])
         module = ast.fix_missing_locations(ast.Module(body=functions + [subset], type_ignores=[]))
         exec(compile(module, 'panel-test.py', 'exec'), namespace)

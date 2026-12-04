@@ -528,9 +528,9 @@ XRAY_PATH="$(cat "$XRAY_PATH_FILE")"
 [[ "$XRAY_PATH" =~ ^/vless-[a-f0-9]{24}$ || "$XRAY_PATH" =~ ^/assets/[a-f0-9]{12}/[a-f0-9]{12}$ ]] || die "Stored VLESS path is invalid."
 
 if [[ "$UPDATING" == "1" ]]; then
-    echo "Updating WEB PANEL PROXY V 3.0.0..."
+    echo "Updating WEB PANEL PROXY V 3.0.1..."
 else
-    echo "Configuring WEB PANEL PROXY V 3.0.0..."
+    echo "Configuring WEB PANEL PROXY V 3.0.1..."
 fi
 INSTALL_CREDENTIALS="/etc/web-proxy-panel/install-credentials"
 if [[ "$UPDATING" == "1" ]]; then
@@ -3462,6 +3462,14 @@ class Handler(BaseHTTPRequestHandler):
             return secrets.compare_digest(sign(x),v.value) and 0 <= time.time()-issued < 86400
         except Exception:
             return False
+    def require_panel_session(self,path):
+        if not PANEL_PATH or not (path==PANEL_PATH or path.startswith(PANEL_PATH+"/")):
+            self.send_data("Not found",404)
+            return False
+        if not self.auth():
+            self.redirect("/login")
+            return False
+        return True
     def session_cookie(self,value,max_age):
         # Caddy supplies this header for public requests.  Keeping Secure for
         # HTTPS prevents accidental exposure, while loopback diagnostics still
@@ -3497,7 +3505,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self.api_auth(): return
             if path==node_api.API_PREFIX+"/status":
                 loc=node_api.load_location(LOCATION_FILE)
-                self.send_json({"ok":True,"api_version":1,"version":"3.0.0","domain":DOMAIN,
+                self.send_json({"ok":True,"api_version":1,"version":"3.0.1","domain":DOMAIN,
                     "location":loc,"capabilities":["vless","hysteria","federation",cascade_store.CAPABILITY]}); return
             if path==node_api.API_PREFIX+"/cascade/health":
                 try:self.send_json(ctl_manager_json('cascade-health',{}))
@@ -3549,8 +3557,6 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        d=load()
-
         if path==PANEL_PATH+"/__logo":
             try:
                 with open(LOGO,"rb") as f: logo=f.read()
@@ -3575,8 +3581,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_html(login_ui(PANEL_PATH)); return
         if path==PANEL_PATH+"/logout":
             self.send_response(303); self.send_header("Set-Cookie",self.session_cookie("",0)); self.send_header("Location",PANEL_PATH+"/login"); self.end_headers(); return
-        if not self.auth():
-            self.redirect("/login"); return
+        if not self.require_panel_session(path): return
 
         if wpp_ip_mode.is_ip(DOMAIN) and path in {PANEL_PATH+name for name in ("/nodes","/cdn-doctor","/smartdns","/smartdns-status","/smartdns-access","/smartdns-profile","/smartdns-installer")}:
             self.send_html(layout("Требуется домен",'<p class="note">Этот раздел будет доступен после добавления домена.</p>',"settings"),403);return
@@ -3933,9 +3938,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"ok":False,"message":result.get("message","Изменение не применено.")},int(result.get("status",400))); return
 
         # Everything below requires an authenticated session.
-        if not self.auth():
-            self.redirect("/login")
-            return
+        if not self.require_panel_session(path): return
 
         if path==PANEL_PATH+"/domain-action":
             try: form=self.form(4096)
@@ -4885,7 +4888,7 @@ fi
 echo "[4/6] Creating systemd service..."
 cat > "$SERVICE_FILE" <<EOF
 [Unit]
-Description=WEB PANEL PROXY V 3.0.0
+Description=WEB PANEL PROXY V 3.0.1
 After=network-online.target caddy.service tproxy-server.service mtproxy.service web-proxy-panel-firewall.service
 Wants=network-online.target
 Requires=web-proxy-panel-firewall.service
@@ -5049,7 +5052,7 @@ unlock_changes(){ flock -u 9 2>/dev/null || true; exec 9>&-; }
 
 show_info(){
     local d p version
-    d="$(domain)"; p="$(panel_path)"; version="$(cat /etc/web-proxy-panel/version 2>/dev/null || echo '3.0.0')"
+    d="$(domain)"; p="$(panel_path)"; version="$(cat /etc/web-proxy-panel/version 2>/dev/null || echo '3.0.1')"
     echo
     echo "============================================================"
     echo "                 WEB PANEL PROXY"
@@ -5700,9 +5703,9 @@ fi
 echo
 echo "============================================================"
 if [[ "$UPDATING" == "1" ]]; then
-echo "          WEB PANEL PROXY V 3.0.0 UPDATED"
+echo "          WEB PANEL PROXY V 3.0.1 UPDATED"
 else
-echo "         WEB PANEL PROXY V 3.0.0 IS READY"
+echo "         WEB PANEL PROXY V 3.0.1 IS READY"
 fi
 echo "============================================================"
 echo

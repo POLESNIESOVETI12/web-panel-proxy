@@ -325,7 +325,7 @@ class PencilHTTP(unittest.TestCase):
             'connections_with_runtime':lambda rows:[{**row,'runtime_inbound':copy.deepcopy(self.current)} for row in rows],
             'ctl_manager_json':manager,'users':lambda:[]}
         original=next(node for node in ast.parse(PANEL).body if isinstance(node,ast.ClassDef) and node.name=='Handler')
-        names={'do_POST','form','send_json','send_data','redirect'}
+        names={'do_POST','form','send_json','send_data','redirect','require_panel_session'}
         methods=[node for node in original.body if isinstance(node,ast.FunctionDef) and node.name in names]
         cls=ast.ClassDef(name='Handler',bases=original.bases,keywords=[],body=methods,decorator_list=[])
         exec(compile(ast.fix_missing_locations(ast.Module(body=[cls],type_ignores=[])),'real-pencil-http.py','exec'),ns)
