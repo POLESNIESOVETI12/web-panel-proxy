@@ -14,11 +14,16 @@ import secrets
 import tempfile
 import time
 import wpp_cdn
+import wpp_ip_mode
 from wpp_cascade import clean_plan, CascadeError, ENTRY_PROTOCOLS
 import wpp_ssh_cascade as ssh_cascade
 
 SCHEMA = 1
 PROTOCOLS = {"vless", "hysteria", "mtproto", "web", "awg20", "awg31", "naive", "mieru"}
+# ensure() and the manager retain unknown user records without creating a
+# listener for them. This contract lets the updater preserve such records;
+# it does not declare their protocols supported by the panel.
+PRESERVES_UNMANAGED_USERS = True
 AWG_PROTOCOLS = {"awg20", "awg31"}
 EXTERNAL_PROTOCOLS = {"naive", "mieru"}
 AWG_PORT_FIRST = 52000
@@ -44,7 +49,7 @@ def _base(cid, name, protocol, **config):
 
 def defaults():
     return [
-        _base("vless-direct", "VLESS XHTTP · напрямую", "vless", route="direct", fingerprint="chrome", mode="auto", uplink_method="POST"),
+        _base("vless-direct", "VLESS REALITY · напрямую" if wpp_ip_mode.ip_mode() else "VLESS XHTTP · напрямую", "vless", route="reality" if wpp_ip_mode.ip_mode() else "direct", fingerprint="chrome", mode="auto", uplink_method="POST"),
         _base("hysteria-primary", "Hysteria2 · основной", "hysteria", port=8443),
         _base("mtproto-primary", "MTProto · отдельный порт", "mtproto", port=0),
         _base("web-primary", "Web Proxy · HTTPS", "web", port=0),
@@ -254,19 +259,6 @@ def apply_server_advanced(inbound, advanced, protocol="vless"):
     if "inbound" in clean:
         result=copy.deepcopy(clean["inbound"])
         result.setdefault("settings",{})["clients"]=copy.deepcopy(inbound.get("settings",{}).get("clients",[]))
-        default_stream=inbound.get("streamSettings",{})
-        default_xhttp=default_stream.get("xhttpSettings",{})
-        stream=result.get("streamSettings",{})
-        xhttp=stream.get("xhttpSettings",{})
-        # Saving the old editor's unmodified JSON stored a complete inbound.
-        # It is still the standard transport, so inherit compatible defaults.
-        # A single explicit transport option opts out of this migration.
-        if (protocol=="vless" and default_stream.get("network")=="xhttp"
-                and stream.get("network")=="xhttp" and isinstance(xhttp,dict)
-                and set(xhttp)<= {"path","mode","host"}
-                and xhttp.get("mode")=="auto"
-                and all(default_xhttp.get(key)==value for key,value in wpp_cdn.direct_extra().items())):
-            stream["xhttpSettings"]={**copy.deepcopy(default_xhttp),**xhttp}
         return result
     server=clean.get("server",{})
     for section in SERVER_SECTIONS:
@@ -278,6 +270,7 @@ def inbound_tag(connection):
     override = connection.get("advanced", {}).get("inbound", {})
     if override.get("tag"): return override["tag"]
     bucket = _xray_bucket(connection)
+    if bucket == "reality": return "vless-reality"
     return "hysteria2" if bucket == "hysteria" else "vless-xhttp" + ("-" + bucket if bucket and bucket != "direct" else "")
 
 
@@ -295,31 +288,6 @@ def client_path(connection, root):
     if bucket == "timeweb" and not path.endswith("/index.json"):
         return path.rstrip("/") + "/index.json"
     return path
-
-
-def effective_xhttp(connection, root):
-    """Export the transport actually used by Xray, including partial overrides."""
-    if connection.get("protocol") != "vless":
-        return {}
-    bucket = _xray_bucket(connection)
-    preset = True if bucket == "cdn" else bucket
-    advanced = connection.get("advanced", {})
-    settings = wpp_cdn.server_xhttp(wpp_cdn.endpoint_path(root, bucket), preset)
-    # Legacy forms saved mode:auto as a server patch for ordinary direct
-    # connections. It is the default, not a custom transport. Settings outside
-    # streamSettings (for example sniffing) also leave the transport standard.
-    # An authoritative full inbound takes precedence over the server section.
-    server = advanced.get("server", {}) if "inbound" not in advanced else {}
-    stream = server.get("streamSettings", {})
-    xhttp = stream.get("xhttpSettings", {})
-    standard = (set(stream) <= {"xhttpSettings"} and isinstance(xhttp, dict)
-                and set(xhttp) <= {"mode"} and xhttp.get("mode", "auto") == "auto")
-    if bucket == "direct" and not standard:
-        settings = {"path": wpp_cdn.endpoint_path(root, bucket), "mode": "auto"}
-    base = {"settings": {"clients": []}, "streamSettings": {"network":"xhttp", "security":"none",
-        "xhttpSettings": settings}}
-    inbound = apply_server_advanced(base, advanced, "vless")
-    return copy.deepcopy(inbound.get("streamSettings", {}).get("xhttpSettings", {}))
 
 
 def client_advanced(advanced, protocol="vless"):
@@ -357,7 +325,22 @@ def validate(raw, existing=None):
               "config": {}, "advanced": {}}
     if protocol == "vless":
         route = str(config.get("route", "direct"))
-        if route not in ("direct", "cdn"): raise ConnectionError("Неизвестный маршрут VLESS.")
+        if route not in ("direct", "cdn", "reality"): raise ConnectionError("Неизвестный маршрут VLESS.")
+        if wpp_ip_mode.ip_mode():
+            if route == "cdn": raise ConnectionError("В режиме по IP CDN недоступен. Добавьте домен.")
+            route = "reality"
+        if route == "reality":
+            if clean_plan(config.get("cascade"))["mode"] != "direct":
+                raise ConnectionError("Для VLESS REALITY настройте каскад через SSH.")
+            result["config"] = {"route": "reality", "port": wpp_ip_mode.PORT}
+            if config.get("ssh_entry"):
+                if old_config.get("route") not in (None,"reality"):
+                    raise ConnectionError("Сначала отключите прежний SSH-каскад.")
+                try: result["config"]["ssh_entry"] = ssh_cascade.client_entry(config["ssh_entry"])
+                except ssh_cascade.SSHError as exc: raise ConnectionError(str(exc)) from exc
+            return result
+        if old_config.get("route") == "reality" and config.get("ssh_entry"):
+            raise ConnectionError("Сначала отключите SSH-каскад VLESS REALITY.")
         provider = str(config.get("provider", "custom"))
         if provider not in PROVIDERS: raise ConnectionError("Неизвестный CDN-провайдер.")
         public_host = _host(config.get("public_host"), "публичный домен CDN", route == "cdn")
@@ -400,11 +383,11 @@ def validate(raw, existing=None):
         try: cascade = clean_plan(config["cascade"])
         except CascadeError as exc: raise ConnectionError(str(exc)) from exc
         if protocol not in ENTRY_PROTOCOLS and cascade["mode"] != "direct":
-            raise ConnectionError("Мост доступен только для VLESS и Hysteria2.")
+            raise ConnectionError("Каскад доступен только для VLESS и Hysteria2.")
         if protocol in ENTRY_PROTOCOLS: result["config"]["cascade"] = cascade
     if config.get("ssh_entry"):
         if not ssh_cascade.supports_connection(result) or result["config"].get("cascade",{}).get("mode","direct")!="direct":
-            raise ConnectionError("SSH-вход RU доступен для Hysteria2 и прямого VLESS без моста между панелями.")
+            raise ConnectionError("SSH-каскад доступен для AWG 2.0/3.1, Hysteria2 и прямого VLESS.")
         try:result["config"]["ssh_entry"]=ssh_cascade.client_entry(config["ssh_entry"])
         except ssh_cascade.SSHError as exc:raise ConnectionError(str(exc)) from exc
     return result
@@ -476,6 +459,8 @@ def get(data, cid):
 def selectable(item):
     """Return only real connection templates, never subscription runtime keys."""
     if not isinstance(item,dict) or item.get("subscription_id"):
+        return False
+    if item.get("protocol")=="naive" and wpp_ip_mode.ip_mode():
         return False
     if str(item.get("origin","")).lower() in ("subscription","runtime"):
         return False
@@ -580,7 +565,7 @@ def apply_to_user(user, connection):
         user["transport"] = str(connection["config"].get("transport", "TCP")).upper()
     if user.get("protocol") == "vless":
         cfg = connection["config"]
-        if cfg.get("route") == "direct":
+        if cfg.get("route") != "cdn":
             user.pop("cdn", None)
         else:
             method = str(cfg.get("uplink_method", "GET")).lower()
@@ -640,6 +625,7 @@ def _xray_bucket(connection):
     if protocol == "hysteria": return "hysteria"
     if protocol != "vless": return None
     config = connection.get("config") if isinstance(connection.get("config"), dict) else {}
+    if wpp_ip_mode.is_reality(connection): return "reality"
     if config.get("route") != "cdn": return "direct"
     provider = str(config.get("provider", "custom"))
     return provider if provider in ("beget", "selectel", "vk", "timeweb") else "cdn"
@@ -648,6 +634,8 @@ def _xray_bucket(connection):
 def upsert(path, raw):
     data = load(path); cid = str(raw.get("id", "")); old = get(data, cid) if cid else None
     item = validate(raw, existing=old)
+    if wpp_ip_mode.is_reality(item) and not (wpp_ip_mode.ip_mode() or wpp_ip_mode.REALITY.exists()):
+        raise ConnectionError("REALITY доступен в режиме по IP и сохраняется после добавления домена.")
     if any(row.get("id") == item["id"] and row is not old for row in data["connections"]):
         raise ConnectionError("Подключение с таким идентификатором уже существует.")
     if item.get("protocol") in EXTERNAL_PROTOCOLS and item.get("config", {}).get("port"):
@@ -679,6 +667,14 @@ def remove(path, cid, users, subscriptions=None):
     data = load(path)
     if not get(data, cid): raise ConnectionError("Подключение не найдено.")
     subscriptions = subscriptions if isinstance(subscriptions,list) else []
+    for sub in subscriptions:
+        specs=sub.get("connections",[])
+        if (specs and all(isinstance(item,dict) and item.get("id")==cid for item in specs)
+                and (sub.get("external_links") or sub.get("external_feeds"))
+                and (sub.get("start_on_first_use") or sub.get("traffic_limit_bytes")
+                     or sub.get("traffic_reset","never")!="never")):
+            raise ConnectionError("Сначала уберите лимит, сброс и старт по трафику у клиента «"+
+                                  str(sub.get("name","Клиент"))+"». Это его последнее локальное подключение.")
     removed_users={str(user.get("id","")) for user in users if user.get("connection_id")==cid}
     users[:] = [user for user in users if user.get("connection_id") != cid]
     removed_subscriptions=[]
@@ -686,7 +682,7 @@ def remove(path, cid, users, subscriptions=None):
         specs=sub.get("connections") if isinstance(sub.get("connections"),list) else []
         retained=[item for item in specs if not (isinstance(item,dict) and item.get("id")==cid)]
         if len(retained)==len(specs): continue
-        if not retained:
+        if not retained and not (sub.get("external_links") or sub.get("external_feeds")):
             sid=str(sub.get("id","")); removed_subscriptions.append(sid)
             subscriptions.remove(sub)
             users[:] = [user for user in users if user.get("subscription_id")!=sid]

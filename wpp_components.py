@@ -231,8 +231,9 @@ def _catalog(force=False):
         return state
     if force or time.time() - int(state.get("checked", 0)) > 300 or not cached:
         cached = {name: _tags(name) for name in SPECS}
-        state.update(catalog=cached, checked=int(time.time()), phase="checked",
-                     message="Версии компонентов загружены.")
+        state.update(catalog=cached, checked=int(time.time()))
+        if state.get("phase") not in ("done", "failed", "interrupted"):
+            state.update(phase="checked",message="Версии компонентов загружены.")
         atomic_json(STATUS, state)
     state.update(current={name: _current(name) for name in SPECS}, catalog=cached,
                  phase=state.get("phase", "idle"), message=state.get("message", ""),

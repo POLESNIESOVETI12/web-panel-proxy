@@ -28,7 +28,7 @@ def failure_message(log_path):
             'merge':'объединение сохранённых настроек','merge_document':'восстановление записей',
             'supported':'проверка параметров подключения','policy_supported':'проверка ограничений доступа',
             'subscription_specs':'перенос подключений подписки','prepare':'подготовка данных','finalize':'сохранение данных восстановления',
-            'prepare_caddy':'переключение HTTPS со шлюза SmartDNS на выбранную версию'}
+            'prepare_caddy':'переключение HTTPS на выбранную версию панели'}
     for line in reversed(tail.splitlines()):
         if not line.startswith('wpp_data_error ') or len(line)>1024:continue
         try:data=json.loads(line.split(' ',1)[1])
@@ -172,7 +172,7 @@ def compatibility_event(state,line):
     for field in ('protocols','providers','features'):
         values=data.get(field,[])
         if not isinstance(values,list) or len(values)>32 or any(not isinstance(v,str) or not re.fullmatch(r'[a-z0-9_-]{1,32}',v) for v in values):return False
-    labels={'awg20':'AWG 2.0','awg31':'AWG 3.1','naive':'NaiveProxy','mieru':'Mieru','vless':'VLESS','hysteria':'Hysteria2','web':'Web Proxy','mtproto':'MTProto','cascade':'мост','ssh':'RU-вход по SSH'}
+    labels={'awg20':'AWG 2.0','awg31':'AWG 3.1','naive':'NaiveProxy','mieru':'Mieru','vless':'VLESS','hysteria':'Hysteria2','web':'Web Proxy','mtproto':'MTProto','cascade':'каскад','ssh':'RU-вход по SSH'}
     details=[]
     for field,title in (('protocols','Протоколы'),('providers','CDN'),('features','Функции')):
         if data.get(field):details.append(title+': '+', '.join(labels.get(v,v) for v in data[field])+'.')
@@ -287,7 +287,7 @@ def run_update():
         if blocked:state['step']='Несовместимая версия · установка отменена'
         if code == 0:state.update(progress=100,step='Установка завершена')
         if code == 0 and state.get('version_data',{}).get('suspended_records'):
-            state['message']='Установка завершена. Подключения, которых нет в выбранной версии, сохранены вместе с ключами. Они восстановятся при переходе на версию, которая поддерживает их настройки.'
+            state['message']='Установка завершена. Подключения, которых нет в выбранной версии, временно убраны из рабочего списка; настройки и ключи сохранены для возврата на исходную или более новую версию.'
         if code == 0 and state.get('version_data',{}).get('conflicts'):
             state['message']+=' Совпавшие идентификаторы не перезаписаны; исходные записи сохранены отдельно.'
         if code == 0 and state.get('release_source'):

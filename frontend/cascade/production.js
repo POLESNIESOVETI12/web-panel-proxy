@@ -101,9 +101,9 @@
       let result;
       try { result=await response.json(); } catch (_) { throw new Error('Не удалось получить ответ панели. Проверьте соединение и повторите попытку.'); }
       if(!response.ok||!result.ok)throw new Error(result.message||'Не удалось настроить цепочку.');
-      if(operation==='save'){window.showPanelToast?.(result.cleanup_pending?'Цепочка сохранена. Старые участки будут очищены при следующей операции с мостом.':'Цепочка применена.','success'); location.reload();}
+      if(operation==='save'){window.showPanelToast?.(result.cleanup_pending?'Цепочка сохранена. Старые участки будут очищены при следующей операции с каскадом.':'Цепочка применена.','success'); location.reload();}
       else message(result.cleanup_pending?'Выход в интернет работает. Очистка тестовых участков ожидает повтора.':'Проверено: выход в интернет через всю цепочку работает.');
-    } catch(error) { message(error.message||'Не удалось проверить цепочку.',true); window.showPanelToast?.(error.message||'Ошибка моста.','error'); }
+    } catch(error) { message(error.message||'Не удалось проверить цепочку.',true); window.showPanelToast?.(error.message||'Ошибка каскада.','error'); }
     finally { busy=false; form.querySelectorAll('button,input,select').forEach(el=>{el.disabled=false;}); select.entry.disabled=true; select.middle.disabled=!roles().includes('middle'); select.exit.disabled=!roles().includes('exit'); validate(); }
   }
   form.addEventListener('submit',event=>{event.preventDefault();run('save');});

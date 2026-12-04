@@ -16,6 +16,7 @@ import wpp_cascade as cascade
 import wpp_connections as connections
 import wpp_nodes as nodes_api
 import wpp_ssh_cascade as ssh
+import wpp_ip_mode
 
 SETTINGS='/etc/web-proxy-panel/cascade-ops.json'
 CACHE='/var/lib/tproxy-panel/cascade-monitor.json'
@@ -128,8 +129,12 @@ def route_kind(connection):
     return 'panel' if config.get('cascade',{}).get('mode','direct')!='direct' else 'direct'
 
 
+def entry_eligible(row):
+    return row.get('protocol') in cascade.ENTRY_PROTOCOLS
+
+
 def monitored(row,config,cache):
-    return (row.get('protocol') in cascade.ENTRY_PROTOCOLS and row['id'] not in config['excluded'] and
+    return (entry_eligible(row) and row['id'] not in config['excluded'] and
             (route_kind(row)!='direct' or row['id'] in config['watched'] or row['id'] in cache['reports']))
 
 
@@ -194,8 +199,10 @@ class Inspector:
 
     def inspect(self,cid):
         registry=connections.load(self.registry_path);connection=connections.get(registry,cid)
-        if not connection or connection.get('protocol') not in cascade.ENTRY_PROTOCOLS:raise OperationsError('Выберите VLESS или Hysteria2.')
+        if not connection or not entry_eligible(connection):raise OperationsError('Выберите VLESS или Hysteria2.')
         kind=route_kind(connection);nodes=[];started=self.clock()
+        reality=wpp_ip_mode.is_reality(connection)
+        independent_transport=connection['protocol']=='hysteria' or reality
         if not connection.get('enabled',True):
             return {'id':cid,'name':connection['name'],'kind':kind,'enabled':False,'healthy':False,'nodes':[],
                     'problem':'Подключение отключено в панели.','checked_at':int(started),'duration_ms':0}
@@ -209,6 +216,8 @@ class Inspector:
                 report={'name':'RU-'+str(index+1),'host':node['host'],'port':hop['config']['listen_port'],'role':'Вход' if index==0 else 'Транзит'}
                 if connection['protocol']=='hysteria':
                     report['transport']='UDP'
+                elif reality:
+                    report['transport']='TCP'
                 mark=time.monotonic()
                 try:
                     health=self.ssh.health(node,rid)
@@ -224,13 +233,14 @@ class Inspector:
             # server alone does not prove the user's entry is reachable.
             public=self.transport(self.api.host)
             entry={'name':'Эта панель','host':self.api.host,'role':'Вход' if kind=='panel' else 'Выход',**local,**public}
-            if connection['protocol']=='hysteria':
+            if independent_transport:
                 # HTTPS is the management plane. The end-to-end probe tests the UDP entrance.
                 entry.pop('tcp',None)
                 entry.pop('tls',None)
                 entry.pop('problem',None)
                 entry.pop('latency_ms',None)
-                entry['transport']='UDP'
+                entry['transport']='TCP' if reality else 'UDP'
+                if reality: entry['port']=wpp_ip_mode.PORT
             nodes.append(entry)
             stored={node['id']:node for node in nodes_api.load_nodes(self.api.nodes_path)}
             for index,nid in enumerate(connection.get('config',{}).get('cascade',{}).get('nodes',[])):
@@ -253,10 +263,10 @@ class Inspector:
             result=self.probe(connection)
             healthy=isinstance(result,dict) and result.get('ok') is True
         except Exception:result={};healthy=False
-        if connection['protocol']=='hysteria':
+        if independent_transport:
             nodes[0]['route_ok']=healthy
         # The entry service matters even when an outbound-only probe succeeds.
-        service_checks=('service_ok',) if connection['protocol']=='hysteria' else ('service_ok','tcp','tls')
+        service_checks=('service_ok',) if independent_transport else ('service_ok','tcp','tls')
         if any(local.get(key) is False for key in service_checks):healthy=False
         if kind!='ssh' and any(nodes[0].get(key) is False for key in ('dns','tcp','tls')):healthy=False
         if any(node.get('enabled') is False for node in nodes):healthy=False
@@ -276,15 +286,15 @@ class Operations:
 
     def specification(self,cid):
         connection=connections.get(connections.load(self.inspector.registry_path),cid)
-        if not connection or connection.get('protocol') not in cascade.ENTRY_PROTOCOLS:raise OperationsError('Подключение не найдено.')
+        if not connection or not entry_eligible(connection):raise OperationsError('Подключение не найдено.')
         kind=route_kind(connection)
         if kind=='ssh':return self.inspector.ssh.specification(cid)
         if kind=='panel':return {'kind':'panel','plan':cascade.clean_plan(connection['config'].get('cascade'))}
-        raise OperationsError('Сначала настройте мост у этого подключения.')
+        raise OperationsError('Сначала настройте каскад у этого подключения.')
 
     def reserve(self,cid,raw):
         config=settings(self.path);current=self.specification(cid);candidate=copy.deepcopy(raw.get('reserve'))
-        if not isinstance(candidate,dict) or candidate.get('kind')!=current['kind']:raise OperationsError('Резерв должен использовать тот же способ моста.')
+        if not isinstance(candidate,dict) or candidate.get('kind')!=current['kind']:raise OperationsError('Резерв должен использовать тот же способ каскада.')
         if current['kind']=='panel':
             plan=cascade.clean_plan(candidate.get('plan'))
             if plan['mode']=='direct':raise OperationsError('Резервом должна быть цепочка с выходной нодой.')

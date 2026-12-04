@@ -8,12 +8,14 @@ export GIT_TERMINAL_PROMPT=0
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL=/dev/null
 
-VERSION="${WEB_PANEL_PROXY_PACKAGE_VERSION:-2.9.1}"
+VERSION="${WEB_PANEL_PROXY_PACKAGE_VERSION:-3.0.0}"
+PACKAGE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="/root/tproxy-server"
 SITE_INPUT="/opt/tproxy-site"
 SITE_TARGET="/srv/tproxy-site"
 REUSE_MT=0
 REUSE_RELAY=0
+IP_INSTALL=0
 REUSE_CADDY=0
 PRESERVE_SITE=0
 CADDY_MODE=""
@@ -36,7 +38,13 @@ trim() {
     printf '%s' "$s"
 }
 
+valid_public_ip() {
+    [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+    python3 "$PACKAGE_DIR/wpp_ip_mode.py" is-ip "$1"
+}
+
 valid_domain() {
+    [[ ! "$1" =~ ^[0-9.]+$ ]] || return 1
     [[ "$1" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] &&
     [[ "$1" == *.* ]] &&
     [[ "$1" != *..* ]]
@@ -106,6 +114,16 @@ check_install_port() {
         return 0
     fi
 
+    if [[ "$port" == 443 ]] && systemctl is-active --quiet web-panel-proxy-smartdns.service; then
+        local gateway_pid listener_pids
+        gateway_pid="$(systemctl show -p MainPID --value web-panel-proxy-smartdns.service)"
+        listener_pids="$(ss -H -lntp '( sport = :443 )' 2>/dev/null | sed -nE 's/.*pid=([0-9]+).*/\1/p' | sort -u)"
+        if [[ "$gateway_pid" =~ ^[1-9][0-9]*$ && "$listener_pids" == "$gateway_pid" ]]; then
+            echo "      :443 already used by the panel's HTTPS gateway; continuing."
+            return 0
+        fi
+    fi
+
     ss -lntp | grep -E ":${port}\b" || true
     die "Port ${port} is occupied by an unexpected process."
 }
@@ -145,10 +163,12 @@ echo "Configuring WEB PANEL PROXY V ${VERSION}..."
 
 [[ $EUID -eq 0 ]] || die "Run this installer as root."
 [[ "$(uname -m)" == "x86_64" ]] || die "x86_64 is required."
+command -v python3 >/dev/null 2>&1 || apt-get -o DPkg::Lock::Timeout=600 install -y python3
+
 
 EXISTING_CADDY_CONF="/etc/systemd/system/caddy.service.d/tproxy.conf"
 EXISTING_DOMAIN="${WEB_PANEL_PROXY_DOMAIN:-$(sed -n 's/^Environment=TPROXY_HOSTNAME=//p' "$EXISTING_CADDY_CONF" 2>/dev/null | head -n1 || true)}"
-if ! valid_domain "$EXISTING_DOMAIN" && [[ -s /etc/tproxy-server/config.json ]]; then
+if ! valid_domain "$EXISTING_DOMAIN" && ! valid_public_ip "$EXISTING_DOMAIN" && [[ -s /etc/tproxy-server/config.json ]]; then
     EXISTING_DOMAIN="$(sed -n 's/.*"public_hostname"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /etc/tproxy-server/config.json | head -n1)"
 fi
 EXISTING_EMAIL="${WEB_PANEL_PROXY_ACME_EMAIL:-$(sed -n 's/^Environment=ACME_EMAIL=//p' "$EXISTING_CADDY_CONF" 2>/dev/null | head -n1 || true)}"
@@ -167,17 +187,26 @@ if command -v caddy >/dev/null 2>&1; then
     echo "      Existing Caddy detected; its binary, service and unrelated site blocks will be preserved."
 fi
 
-if valid_domain "$EXISTING_DOMAIN"; then
+if valid_domain "$EXISTING_DOMAIN" || valid_public_ip "$EXISTING_DOMAIN"; then
     DOMAIN="${EXISTING_DOMAIN,,}"
     echo "      Existing WEB Proxy domain detected: $DOMAIN"
 else
     while true; do
         echo
-        read -r -p "Domain (example: proxy.example.com): " DOMAIN
+        read -r -p "Установка: укажите домен или публичный IPv4 VPS: " DOMAIN
         DOMAIN="$(trim "$DOMAIN")"
         DOMAIN="${DOMAIN,,}"
+        if valid_public_ip "$DOMAIN"; then
+            echo "      Установка по IP: панель будет доступна по HTTPS, VLESS работает через REALITY (8443/tcp)."
+            echo "      Каскад AWG, Hysteria2 и VLESS REALITY доступен через SSH без домена."
+            echo "      CDN, ноды, каскад через панели и NaiveProxy требуют домен."
+            echo "      Добавить домен позже можно в настройках панели."
+            read -r -p "Продолжить установку по IP? [y/N]: " IP_CONFIRM
+            [[ "${IP_CONFIRM,,}" == y || "${IP_CONFIRM,,}" == yes || "${IP_CONFIRM,,}" == да ]] && break
+            continue
+        fi
         valid_domain "$DOMAIN" && break
-        echo "Invalid domain. Example: proxy.example.com"
+        echo "Укажите домен или публичный IPv4."
     done
 fi
 
@@ -267,7 +296,7 @@ echo "[2/10] Installing dependencies..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o DPkg::Lock::Timeout=600 update
 apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends \
-    ca-certificates curl git openssl dnsutils nftables \
+    ca-certificates curl git openssl dnsutils nftables python3 \
     build-essential libssl-dev util-linux zlib1g-dev
 echo "      OK"
 
@@ -306,7 +335,14 @@ fi
 
 echo
 echo "[4/10] Checking DNS..."
-if [[ "$REUSE_EXISTING_HTTPS" == "1" ]]; then
+if valid_public_ip "$DOMAIN"; then
+    IP_INSTALL=1
+    VPS_IP="$(curl -4fsS --max-time 10 https://api.ipify.org || true)"
+    if [[ -n "$VPS_IP" && "$VPS_IP" != "$DOMAIN" ]] && ! ip -o -4 addr show | awk -v want="$DOMAIN" '{split($4,a,"/");if(a[1]==want)found=1} END{exit !found}'; then
+        die "The entered IPv4 does not match the VPS address."
+    fi
+    echo "      Режим по IP: $DOMAIN. Для сертификата требуется публичный TCP/443."
+elif [[ "$REUSE_EXISTING_HTTPS" == "1" ]]; then
     DNS_IP="$(getent ahostsv4 "$DOMAIN" | awk 'NR==1{print $1}')"
     [[ -n "$DNS_IP" ]] || die "Existing HTTPS works, but DNS lookup failed for $DOMAIN."
     echo "      Existing HTTPS verified: $DOMAIN -> $DNS_IP"
@@ -321,6 +357,22 @@ else
         die "DNS does not point to this VPS."
     fi
     echo "      $DOMAIN -> $DNS_IP"
+fi
+
+if [[ "$REUSE_EXISTING_HTTPS" != "1" ]]; then
+    python3 - "$PACKAGE_DIR" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import wpp_firewall
+
+try:
+    if wpp_firewall.prepare_https():
+        print("      UFW: the TCP/443 allow rule is configured for HTTPS.")
+except (OSError, wpp_firewall.FirewallError) as error:
+    raise SystemExit(f"ERROR: Could not prepare TCP/443 in UFW: {error}. Check 'ufw status verbose' and retry.") from None
+PY
+    echo "      TLS-ALPN-01 requires public inbound TCP/443. Check your VPS provider firewall."
 fi
 
 echo "[5/10] Creating public site..."
@@ -539,6 +591,13 @@ fix_mtproxy_permissions() {
 }
 
 echo "      Installing Go relay..."
+if [[ "$IP_INSTALL" == "1" ]]; then
+    # The pinned stock relay refuses IP addresses, including in its HTTPS bridge page.
+    git -C "$REPO_DIR" apply --check "$PACKAGE_DIR/tproxy-ipv4.patch" ||
+        die "Pinned relay IPv4 patch did not match the source."
+    git -C "$REPO_DIR" apply "$PACKAGE_DIR/tproxy-ipv4.patch"
+    REUSE_RELAY=0
+fi
 if [[ "$REUSE_RELAY" == "1" ]]; then
     echo "      Healthy tproxy-server already exists; binary build skipped."
 else
@@ -770,6 +829,17 @@ tls_block = [
 lines[site_start + 1:site_start + 1] = tls_block
 Path(path).write_text("".join(lines), encoding="utf-8")
 PY
+python3 - "$PACKAGE_DIR" "$DOMAIN" <<'PY'
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+from wpp_ip_mode import atomic, cert_settings
+path = Path('/etc/caddy/Caddyfile')
+text = path.read_text(encoding='utf-8')
+updated = cert_settings(text, sys.argv[2])
+if updated != text:
+    atomic(path, updated.encode())
+PY
 test -s /etc/caddy/Caddyfile || die "Caddyfile was not configured."
 grep -Eq '^[[:space:]]*auto_https[[:space:]]+disable_redirects' /etc/caddy/Caddyfile ||
     die "Caddy HTTP redirects were not disabled."
@@ -956,7 +1026,10 @@ runuser -u tproxy -- test -r "$SITE_TARGET/index.html" ||
     die "tproxy user cannot read site before relay start."
 
 systemctl enable tproxy-server.service 2>/dev/null || true
-if systemctl is-active --quiet tproxy-server.service; then
+if [[ "$IP_INSTALL" == "1" ]] && systemctl is-active --quiet tproxy-server.service; then
+    restart_service_reliably tproxy-server.service 3 ||
+        die "The IPv4-capable tproxy-server could not be started."
+elif systemctl is-active --quiet tproxy-server.service; then
     echo "      Existing relay is already active; keeping it running."
 else
     if ! start_service_reliably tproxy-server.service 3; then
@@ -1126,7 +1199,7 @@ fi
 if [[ "$HTTPS_READY" != "1" ]]; then
     echo "      Caddy diagnostic:"
     journalctl -u caddy -n 60 --no-pager 2>/dev/null || true
-    die "HTTPS did not become ready within 600 seconds. Check Caddy/ACME/DNS."
+    die "HTTPS is not ready. Check that the domain points to this VPS and TCP/443 reaches Caddy from the internet. Inspect 'ufw status verbose', the provider firewall and the ACME log above."
 fi
 
 echo "      HTTPS OK"

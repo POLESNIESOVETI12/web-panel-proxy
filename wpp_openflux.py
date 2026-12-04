@@ -2,6 +2,7 @@
 """Small, root-only OpenFlux exit-node controller used by WPP."""
 
 import json
+import wpp_access
 import os
 import pwd
 import re
@@ -300,6 +301,7 @@ def install_service():
 
 
 def _start():
+    _check_access_deadline(_load())
     install_service()
     _run(["systemctl", "restart", SERVICE])
     stable = 0
@@ -330,6 +332,8 @@ def configure(document_url, ios_compatible=False, transport=TRANSPORT):
         "version": VERSION,
         "updated_at": int(time.time()),
     }
+    for field in ('expires_at','disabled_reason'):
+        if field in previous:config[field]=previous[field]
     _write_private_files(config)
     try:
         _start()
@@ -350,7 +354,8 @@ def set_enabled(enabled):
     config = _load()
     if not config.get("url") or not config.get("key"):
         raise OpenFluxError("Сначала сохраните ссылку на документ.")
-    config["enabled"] = bool(enabled)
+    try:wpp_access.set_enabled(config,bool(enabled),{"up":0,"down":0})
+    except wpp_access.AccessError as exc:raise OpenFluxError(str(exc)) from None
     config["updated_at"] = int(time.time())
     _write_private_files(config)
     if enabled:
@@ -390,6 +395,7 @@ def rotate_key():
 
 def restore_if_configured():
     config = _load()
+    if config.get('expires_at'):wpp_access.tick(config,{'up':0,'down':0},int(time.time()))
     if not config.get("url") or not config.get("key"):
         restored = False
     else:
@@ -401,6 +407,7 @@ def restore_if_configured():
             _run(["systemctl", "stop", SERVICE], check=False)
         restored = True
     for profile in _extra_configs():
+        if profile.get('expires_at'):wpp_access.tick(profile,{'up':0,'down':0},int(time.time()))
         _write_extra_files(profile)
         _install_extra_service(profile)
         if profile.get("enabled", True):
@@ -613,6 +620,7 @@ def _extra_activity(configs):
 
 
 def _start_extra(config):
+    _check_access_deadline(config)
     _install_extra_service(config)
     service = _extra_service(config["id"])
     _run(["systemctl", "enable", service])
@@ -636,6 +644,7 @@ def profile_states():
     if main["configured"]:
         main.update({"id": "main", "name": _load().get("name", "OpenFlux"),
                      "platform": "ios" if main["ios_compatible"] else "android"})
+        main.update({key:_load().get(key,0) for key in ("expires_at","disabled_reason")})
         main["import_uri"] = make_import_uri({**_load(), **main})
         result.append(main)
     configs = _extra_configs()
@@ -660,6 +669,7 @@ def profile_states():
             "has_max_server_token": bool(config.get("max_server_token")),
             "max_uid": max_uid,
             "created_at": created_at,
+            "expires_at":int(config.get("expires_at",0) or 0),"disabled_reason":config.get("disabled_reason",""),
         }
         item["import_uri"] = make_import_uri(config)
         result.append(item)
@@ -667,7 +677,7 @@ def profile_states():
 
 
 def create_profile(name, document_url, platform, transport=TRANSPORT,
-                   max_server_token="", max_client_token="", max_uid=""):
+                   max_server_token="", max_client_token="", max_uid="", access_policy=None):
     if len(_extra_configs()) >= MAX_OPENFLUX_PROFILES:
         raise OpenFluxError("Достигнут лимит профилей OpenFlux.")
     profile_id = secrets.token_hex(8)
@@ -704,9 +714,11 @@ def create_profile(name, document_url, platform, transport=TRANSPORT,
     if transport == "oneme":
         config.update({"max_server_token": max_server_token,
                        "max_client_token": max_client_token, "max_uid": max_uid})
+    wpp_access.update(config,access_policy or {},{'up':0,'down':0},['openflux'])
     _write_extra_files(config)
     try:
-        _start_extra(config)
+        if config.get('enabled',True):_start_extra(config)
+        else:_install_extra_service(config)
     except OpenFluxError as exc:
         # Creation and service startup are separate outcomes.  Keep a valid
         # profile when the binary or its remote transport cannot start yet;
@@ -729,7 +741,8 @@ def profile_set_enabled(profile_id, enabled):
     config = next((item for item in _extra_configs() if item["id"] == _extra_id(profile_id)), None)
     if config is None:
         raise OpenFluxError("Профиль OpenFlux не найден.")
-    config["enabled"] = bool(enabled)
+    try:wpp_access.set_enabled(config,bool(enabled),{"up":0,"down":0})
+    except wpp_access.AccessError as exc:raise OpenFluxError(str(exc)) from None
     config["updated_at"] = int(time.time())
     _write_extra_files(config)
     if enabled:
@@ -745,7 +758,7 @@ def profile_set_enabled(profile_id, enabled):
 
 
 def profile_update(profile_id, name, document_url, platform, transport=TRANSPORT,
-                   max_server_token="", max_client_token="", max_uid=""):
+                   max_server_token="", max_client_token="", max_uid="", access_policy=None):
     """Update an existing profile in place and restore it on startup failure."""
     name = _clean_profile_name(name)
     platform = _clean_platform(platform)
@@ -762,6 +775,8 @@ def profile_update(profile_id, name, document_url, platform, transport=TRANSPORT
                        "ios_compatible": platform == "ios", "enabled": bool(previous.get("enabled", True)),
                        "codec": CODEC, "mode": MODE, "version": VERSION,
                        "updated_at": int(time.time())})
+        wpp_access.update(config,access_policy or {},{'up':0,'down':0},['openflux'])
+        if not config.get('enabled',True):_run(['systemctl','stop',SERVICE],check=True)
         _write_private_files(config)
         try:
             install_service()
@@ -821,6 +836,7 @@ def profile_update(profile_id, name, document_url, platform, transport=TRANSPORT
         config.pop("max_server_token", None)
         config.pop("max_client_token", None)
         config.pop("max_uid", None)
+    wpp_access.update(config,access_policy or {},{'up':0,'down':0},['openflux'])
     _run(["systemctl", "stop", _extra_service(profile_id)], check=False)
     _write_extra_files(config)
     try:
@@ -891,3 +907,43 @@ def delete_profile(profile_id):
         pass
     shutil.rmtree(paths["dir"], ignore_errors=True)
     _run(["systemctl", "daemon-reload"], check=False)
+
+
+def enforce_access_deadlines(now=None):
+    """Called by the existing minute timer, even when nobody opens the panel."""
+    now=int(time.time() if now is None else now)
+    main=_load()
+    configs=([dict(main,id='main')] if main.get('url') and main.get('key') else [])+_extra_configs()
+    expired=[current for current in configs if current.get('expires_at') and now>=int(current['expires_at'])]
+    if expired:_run(['systemctl','stop',*[SERVICE if c['id']=='main' else _extra_service(c['id']) for c in expired]],check=True)
+    for current in expired:
+        updated=dict(current);wpp_access.tick(updated,{'up':0,'down':0},now)
+        if updated==current:continue
+        if current['id']=='main':updated.pop('id',None);_write_private_files(updated)
+        else:_write_extra_files(updated)
+
+
+def _check_access_deadline(config):
+    if config.get('expires_at') and time.time()>=int(config['expires_at']):
+        raise OpenFluxError('Срок доступа истёк. Продлите его в настройках пользователя.')
+
+
+# The timer and panel are different processes. Serialize writes to profile JSON.
+import functools as _functools
+import threading as _threading
+_profile_thread_lock=_threading.RLock()
+_profile_lock_depth=_threading.local()
+def _serialize_access(function):
+    @_functools.wraps(function)
+    def wrapped(*args,**kwargs):
+        with _profile_thread_lock:
+            if getattr(_profile_lock_depth,'value',0):return function(*args,**kwargs)
+            import fcntl
+            with open('/run/lock/wpp-openflux-access.lock','a+') as lock:
+                os.chmod(lock.name,0o600);fcntl.flock(lock.fileno(),fcntl.LOCK_EX)
+                _profile_lock_depth.value=1
+                try:return function(*args,**kwargs)
+                finally:_profile_lock_depth.value=0
+    return wrapped
+for _access_name in ('configure','set_enabled','rotate_key','create_profile','profile_set_enabled','profile_update','profile_rotate','delete_profile','restore_if_configured','enforce_access_deadlines'):
+    if _access_name in globals():globals()[_access_name]=_serialize_access(globals()[_access_name])

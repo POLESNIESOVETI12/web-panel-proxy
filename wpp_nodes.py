@@ -135,18 +135,50 @@ def location(value):
     value = value if isinstance(value, dict) else {}
     code = str(value.get('country_code', 'UN')).upper()
     if code == 'UN':
-        return {'country_code': 'UN', 'country_name': 'Сервер', 'name': 'Сервер'}
-    flag(code)
-    country = clean_text(value.get('country_name') or COUNTRY_NAMES.get(code) or code, 'Страна')
-    # Keep the legacy name key for API compatibility, but locations are now
-    # intentionally country-only. Existing city/custom values are ignored.
-    return {'country_code': code, 'country_name': country, 'name': country}
+        country = 'Сервер'
+    else:
+        flag(code)
+        country = clean_text(value.get('country_name') or COUNTRY_NAMES.get(code) or code, 'Страна')
+    result = {'country_code': code, 'country_name': country, 'name': country}
+    alias = node_alias(value.get('alias'))
+    if alias:
+        result['alias'] = alias
+    return result
+
+
+def node_alias(value):
+    value = str(value or '').strip()
+    return clean_text(value, 'Название ноды', maximum=40) if value else ''
 
 
 def location_prefix(value):
     value = location(value)
     icon = '🌐' if value['country_code'] == 'UN' else flag(value['country_code'])
     return icon + ' ' + value['country_name']
+
+
+def node_label(value):
+    current = location(value)
+    prefix = location_prefix(current)
+    alias = current.get('alias')
+    return prefix + ' · ' + alias if alias and alias != current['country_name'] else prefix
+
+
+def node_connection_label(node, connection_name):
+    label = node_label(node)
+    if str(node.get('alias', '')).strip().casefold() == connection_name.strip().casefold():
+        return label
+    return label + ' · ' + connection_name
+
+
+def relabel_node_link(node, link, protocol):
+    """Set the visible name without rewriting the remote key or transport."""
+    title = {'vless': 'VLESS', 'hysteria': 'Hysteria2'}.get(protocol)
+    if not node.get('alias') or not title:
+        return link
+    # The fragment is a client-side label, while everything before it belongs
+    # to the remote endpoint and must be kept byte-for-byte.
+    return link.split('#', 1)[0] + '#' + urllib.parse.quote(node_connection_label(node, title), safe='')
 
 
 def load_location(path):
@@ -250,7 +282,7 @@ def detect_location(current=None, timeout=8):
 
     matching = [item for item in candidates if item[0] == code]
     country = COUNTRY_NAMES.get(code) or next((item[1] for item in matching if item[1]), 'Страна')
-    return location({'country_code': code, 'country_name': country})
+    return location({'country_code': code, 'country_name': country, 'alias': fallback.get('alias')})
 
 
 def load_nodes(path):
@@ -270,6 +302,19 @@ def save_nodes(path, nodes):
 
 def public_node(node):
     return {key: value for key, value in node.items() if key != 'token'}
+
+
+def rename_node(path, node_id, name):
+    alias = node_alias(name)
+    nodes = load_nodes(path)
+    node = next((item for item in nodes if item.get('id') == node_id), None)
+    if node is None:
+        raise NodeError('Нода не найдена.')
+    if alias:
+        node['alias'] = alias
+    else:
+        node.pop('alias', None)
+    save_nodes(path, nodes)
 
 
 def normalize_url(value):
@@ -339,6 +384,7 @@ def request(node, method, path, payload=None, timeout=8):
 
 
 def add_node(path, request_data):
+    alias = node_alias(request_data.get('alias'))
     nodes = load_nodes(path)
     if len(nodes) >= MAX_NODES:
         raise NodeError('Достигнут лимит из %d нод.' % MAX_NODES)
@@ -361,6 +407,8 @@ def add_node(path, request_data):
         raise NodeError('Домен в токене не совпадает с доменом, который сообщила нода.')
     loc = location(status.get('location'))
     node = {'id': secrets.token_hex(8), 'url': url, 'token': token, **loc, 'enabled': True}
+    if alias:
+        node['alias'] = alias
     node['version'] = str(status.get('version', ''))[:32]
     node['capabilities'] = [value for value in status.get('capabilities', [])
                             if isinstance(value, str) and len(value) < 64]

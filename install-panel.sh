@@ -117,7 +117,7 @@ MTPROTO_HOST="${MTPROTO_HOST:-$DOMAIN}"
 [[ -s "$PRIMARY_SECRET" ]] || die "Primary install-time secret not found."
 [[ -s "$LOGO_SOURCE" ]] || die "Panel logo file is missing: panel-logo.png"
 [[ -s "$AWG_GUIDE_SOURCE" ]] || die "AWG video guide is missing: assets/awg-routing-guide.mp4"
-for module in wpp_subscriptions.py wpp_subscription_dashboard.py wpp_panel_extras.py wpp_ui.py wpp_metrics.py wpp_update.py wpp_update_data.py wpp_nodes.py wpp_openflux.py wpp_awg.py wpp_extra_protocols.py wpp_firewall.py wpp_components.py wpp_cdn.py wpp_cdn_doctor.py wpp_connections.py wpp_backup.py wpp_routing.py wpp_presets.py wpp_cascade.py wpp_cascade_ui.py wpp_ssh_cascade.py wpp_ssh_cascade_ui.py wpp_ssh_relay_agent.py wpp_cascade_ops.py wpp_cascade_ops_ui.py; do
+for module in wpp_subscriptions.py wpp_external_subscriptions.py wpp_subscription_dashboard.py wpp_panel_extras.py wpp_ui.py wpp_metrics.py wpp_update.py wpp_nodes.py wpp_openflux.py wpp_awg.py wpp_awg_bridge.py wpp_ip_mode.py wpp_domain_web.py wpp_extra_protocols.py wpp_firewall.py wpp_components.py wpp_cdn.py wpp_cdn_doctor.py wpp_connections.py wpp_backup.py wpp_routing.py wpp_presets.py wpp_cascade.py wpp_cascade_ui.py wpp_ssh_cascade.py wpp_ssh_cascade_ui.py wpp_ssh_relay_agent.py wpp_cascade_ops.py wpp_cascade_ops_ui.py wpp_access.py wpp_update_data.py; do
     [[ -s "$BASE/$module" ]] || die "Missing panel module: $module; extract the complete archive."
 done
 FLAG_ARCHIVE="$BASE/wpp-panel/flags.tar.gz"
@@ -210,7 +210,7 @@ os.execv("/usr/local/bin/amneziawg-go",["amneziawg-go","-f",iface])
 AWGRUN
 cat > /usr/local/sbin/web-panel-proxy-awg-up <<'AWGUP'
 #!/usr/bin/env python3
-import json,os,re,subprocess,sys,time
+import errno,json,re,socket,subprocess,sys,time
 uid=sys.argv[1] if len(sys.argv)>1 else ""
 if not re.fullmatch(r"[a-f0-9]{16}",uid): raise SystemExit("invalid AWG profile id")
 base="/etc/web-proxy-panel/awg/"+uid
@@ -218,11 +218,26 @@ with open(base+".json",encoding="ascii") as handle: meta=json.load(handle)
 iface=str(meta.get("interface","")); address=str(meta.get("address","")); mtu=int(meta.get("mtu",1280))
 if not re.fullmatch(r"wa[a-f0-9]{11}",iface): raise SystemExit("invalid AWG interface")
 if not 1024 <= mtu <= 1420: raise SystemExit("invalid AWG MTU")
-for _ in range(80):
-    if os.path.exists("/var/run/amneziawg/"+iface+".sock") or os.path.exists("/sys/class/net/"+iface): break
-    time.sleep(.1)
-else: raise SystemExit("AWG interface did not appear")
-subprocess.run(["/usr/local/bin/awg","setconf",iface,base+".conf"],check=True)
+# The daemon creates the TUN device before opening UAPI. If awg is called
+# first, it can fall back to the unsupported kernel interface. A socket path
+# alone is not sufficient either: a stale socket does not accept connections.
+socket_path="/var/run/amneziawg/"+iface+".sock"
+deadline=time.monotonic()+8
+while True:
+    remaining=deadline-time.monotonic()
+    if remaining<=0:
+        raise SystemExit("AWG userspace control socket did not become ready for "+iface)
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as control:
+        control.settimeout(min(.2,remaining))
+        try:
+            control.connect(socket_path)
+        except OSError as error:
+            if not isinstance(error,TimeoutError) and error.errno not in (errno.ENOENT,errno.ECONNREFUSED,errno.EAGAIN,errno.EINTR):
+                raise
+        else:
+            break
+    time.sleep(max(0,min(.1,deadline-time.monotonic())))
+subprocess.run(["/usr/local/bin/awg","setconf",iface,base+".conf"],check=True,timeout=10)
 subprocess.run(["/usr/sbin/ip","address","replace",address,"dev",iface],check=True)
 subprocess.run(["/usr/sbin/ip","link","set","mtu",str(mtu),"up","dev",iface],check=True)
 AWGUP
@@ -311,6 +326,9 @@ Group=caddy
 ExecStart=/usr/local/bin/caddy-naive run --config /etc/web-proxy-panel/extra-protocols/Caddyfile.naive --adapter caddyfile
 RuntimeDirectory=web-panel-proxy-naive
 RuntimeDirectoryMode=0750
+# The old process can have open tunnels and no Caddy grace period yet.
+TimeoutStopSec=15s
+TimeoutStartSec=15s
 Restart=on-failure
 RestartSec=2
 LimitNOFILE=1048576
@@ -510,9 +528,9 @@ XRAY_PATH="$(cat "$XRAY_PATH_FILE")"
 [[ "$XRAY_PATH" =~ ^/vless-[a-f0-9]{24}$ || "$XRAY_PATH" =~ ^/assets/[a-f0-9]{12}/[a-f0-9]{12}$ ]] || die "Stored VLESS path is invalid."
 
 if [[ "$UPDATING" == "1" ]]; then
-    echo "Updating WEB PANEL PROXY V 2.9.1..."
+    echo "Updating WEB PANEL PROXY V 3.0.0..."
 else
-    echo "Configuring WEB PANEL PROXY V 2.9.1..."
+    echo "Configuring WEB PANEL PROXY V 3.0.0..."
 fi
 INSTALL_CREDENTIALS="/etc/web-proxy-panel/install-credentials"
 if [[ "$UPDATING" == "1" ]]; then
@@ -545,7 +563,7 @@ fi
 
 echo "[1/6] Writing manager..."
 
-for module in wpp_subscriptions.py wpp_subscription_dashboard.py wpp_panel_extras.py wpp_ui.py wpp_metrics.py wpp_update.py wpp_update_data.py wpp_nodes.py wpp_openflux.py wpp_awg.py wpp_extra_protocols.py wpp_firewall.py wpp_components.py wpp_cdn.py wpp_cdn_doctor.py wpp_connections.py wpp_backup.py wpp_routing.py wpp_presets.py wpp_cascade.py wpp_cascade_ui.py wpp_ssh_cascade.py wpp_ssh_cascade_ui.py wpp_ssh_relay_agent.py wpp_cascade_ops.py wpp_cascade_ops_ui.py; do
+for module in wpp_subscriptions.py wpp_external_subscriptions.py wpp_subscription_dashboard.py wpp_panel_extras.py wpp_ui.py wpp_metrics.py wpp_update.py wpp_nodes.py wpp_openflux.py wpp_awg.py wpp_awg_bridge.py wpp_ip_mode.py wpp_domain_web.py wpp_extra_protocols.py wpp_firewall.py wpp_components.py wpp_cdn.py wpp_cdn_doctor.py wpp_connections.py wpp_backup.py wpp_routing.py wpp_presets.py wpp_cascade.py wpp_cascade_ui.py wpp_ssh_cascade.py wpp_ssh_cascade_ui.py wpp_ssh_relay_agent.py wpp_cascade_ops.py wpp_cascade_ops_ui.py wpp_access.py wpp_update_data.py; do
     [[ -s "$BASE/$module" ]] || die "Package is incomplete: $module is missing."
     install -o root -g root -m 0644 "$BASE/$module" "$APP_DIR/$module"
 done
@@ -597,19 +615,25 @@ PY
 
 cat > "$MANAGER" <<'PY'
 #!/usr/bin/env python3
-import copy, fcntl, grp, json, os, re, secrets, shutil, subprocess, sys, time, uuid
+import copy, fcntl, grp, hashlib, json, os, re, secrets, shutil, subprocess, sys, time, uuid
 from pathlib import Path
 sys.path.insert(0,"/opt/tproxy-panel")
-from wpp_subscriptions import mutate as mutate_subscription, issue as issue_subscription, SubscriptionError
+from wpp_subscriptions import (mutate as mutate_subscription, issue as issue_subscription, SubscriptionError,
+                               IMPORT_PROTOCOLS, MANUAL_PROTOCOLS, SUBSCRIPTION_PROTOCOLS)
 import wpp_awg
 import wpp_extra_protocols
 import wpp_firewall
+import wpp_ip_mode
+import wpp_routing
 import wpp_cdn
 import wpp_connections
 import wpp_cdn_doctor
 import wpp_cascade
 import wpp_ssh_cascade
 import wpp_cascade_ops
+import wpp_access
+import wpp_openflux
+import wpp_nodes
 
 USERS="/etc/web-proxy-panel/users.json"
 CONNECTIONS="/etc/web-proxy-panel/connections.json"
@@ -667,9 +691,15 @@ def load():
             d.setdefault("subscriptions",[])
             d.pop("issued_key_limit", None)
             for sub in d["subscriptions"]:
-                supported=[p for p in sub.get("protocols",[]) if p in ("vless","hysteria")]
-                sub["protocols"]=supported or ["vless","hysteria"]
-            d["users"]=[u for u in d["users"] if not (u.get("subscription_id") and u.get("protocol")=="web")]
+                supported=[p for p in sub.get("protocols",[]) if p in SUBSCRIPTION_PROTOCOLS]
+                if sub.get("connections")==[] and (sub.get("external_links") or sub.get("external_feeds")):
+                    sub["protocols"]=[]
+                else:
+                    sub["protocols"]=supported or ["vless","hysteria"]
+            valid_web={(sub.get("id"),spec.get("id")) for sub in d["subscriptions"]
+                       for spec in sub.get("connections",[]) if isinstance(spec,dict) and spec.get("protocol")=="web"}
+            d["users"]=[u for u in d["users"] if not (u.get("subscription_id") and u.get("protocol")=="web"
+                       and (u.get("subscription_id"),u.get("connection_id")) not in valid_web)]
             for u in d["users"]:
                 protocol=u.setdefault("protocol","web")
                 # V2.2 briefly exposed experimental per-profile transports and
@@ -713,7 +743,7 @@ def normalize_proxy_secret(value):
     value=str(value or "").strip().lower()
     if not re.fullmatch(r"(?:dd)?[0-9a-f]{32}",value):
         raise ValueError("Секрет должен содержать 32 шестнадцатеричных символа; префикс dd допускается.")
-    return value[2:] if value.startswith("dd") else value
+    return value[2:] if len(value)==34 else value
 
 def port_in_use(port):
     # Do not rely solely on users.json: a stopped/old installation can still
@@ -721,7 +751,7 @@ def port_in_use(port):
     sockets=run("ss","-lntu").stdout or ""
     return re.search(r"[:.]%d\b" % int(port),sockets) is not None
 
-def alloc_ports(d,requested_port=None):
+def alloc_ports(d,requested_port=None,retiring_port=None):
     used={int(u.get("backend_port",0)) for u in d["users"] if u.get("backend_port")}
     used_stats={int(u.get("stats_port",0)) for u in d["users"] if u.get("stats_port")}
     if requested_port not in (None,""):
@@ -729,7 +759,7 @@ def alloc_ports(d,requested_port=None):
         except (TypeError,ValueError): raise ValueError("Порт MTProto должен быть числом от 1024 до 65535.")
         if p<1024 or p>65535:
             raise ValueError("Порт MTProto должен быть в диапазоне 1024–65535.")
-        if p in {2398,443,8080,8081,8090} or p in used or p in used_stats or port_in_use(p):
+        if p in {2398,443,8080,8081,8090} or p in used or p in used_stats or (p!=retiring_port and port_in_use(p)):
             raise ValueError("Этот порт уже занят. Выберите другой порт MTProto.")
     else:
         p=BASE_PORT
@@ -876,7 +906,7 @@ def sync_firewall(d):
     match=re.search(r"\bdev\s+([A-Za-z0-9_.:-]+)",route)
     external_if=match.group(1) if match else ""
     wpp_firewall.reconcile(
-        tcp={443,*mtproto_ports} | {int(u["backend_port"]) for u in extra_users if u.get("protocol")=="naive" or str(u.get("transport","TCP")).upper()=="TCP"},
+        tcp={443,*mtproto_ports} | wpp_ip_mode.active_ports(connection_registry,d["users"]) | {int(u["backend_port"]) for u in extra_users if u.get("protocol")=="naive" or str(u.get("transport","TCP")).upper()=="TCP"},
         udp=({443,hysteria_port} if hysteria_enabled else set()) | {int(u["backend_port"]) for u in awg_users} | {int(u["backend_port"]) for u in extra_users if str(u.get("transport","TCP")).upper()=="UDP"},
         routes={(u["awg_interface"],external_if) for u in awg_users if external_if},
     )
@@ -907,7 +937,7 @@ def maintain_firewall(d):
     match=re.search(r"\bdev\s+([A-Za-z0-9_.:-]+)",route)
     external_if=match.group(1) if match else ""
     wpp_firewall.reconcile(
-        tcp={443,*mtproto_ports} | {int(u["backend_port"]) for u in extra_users if u.get("protocol")=="naive" or str(u.get("transport","TCP")).upper()=="TCP"},
+        tcp={443,*mtproto_ports} | wpp_ip_mode.active_ports(connection_registry,d["users"]) | {int(u["backend_port"]) for u in extra_users if u.get("protocol")=="naive" or str(u.get("transport","TCP")).upper()=="TCP"},
         udp=({443,hysteria_port} if hysteria_enabled else set()) | {int(u["backend_port"]) for u in awg_users} | {int(u["backend_port"]) for u in extra_users if str(u.get("transport","TCP")).upper()=="UDP"},
         routes={(u["awg_interface"],external_if) for u in awg_users if external_if},
     )
@@ -1005,12 +1035,14 @@ def sync_xray(d):
         raise RuntimeError("Invalid stored VLESS path")
     cascade_state=wpp_cascade.load(CASCADE_STATE)
     vless=wpp_cascade.relay_clients(cascade_state)
+    vless_reality=[]
     vless_cdn=[]
     vless_beget=[]
     vless_selectel=[]
     vless_vk=[]
     vless_timeweb=[]
     registry=wpp_connections.ensure(CONNECTIONS,d["users"],persist=False)
+    reality_ids=wpp_ip_mode.reality_clients(registry)
     hysteria=wpp_cascade.hysteria_probe_clients(cascade_state,registry)
     advanced_by_bucket={}
     advanced_owner={}
@@ -1027,14 +1059,18 @@ def sync_xray(d):
     def customize(inbound,bucket,protocol):
         template=next((item for item in registry.get("connections",[]) if wpp_connections._xray_bucket(item)==bucket),{})
         value=advanced_by_bucket.get(bucket,("",template.get("advanced",{})))[1]
-        if bucket=="direct":
-            inbound["streamSettings"]["xhttpSettings"]=wpp_connections.effective_xhttp({"protocol":"vless","config":{"route":"direct"},"advanced":value},xray_path)
         return wpp_connections.apply_server_advanced(inbound,value,protocol)
     for u in d["users"]:
         if not u.get("enabled",True):
             continue
         protocol=u.get("protocol","web")
         if protocol=="vless":
+            connection_id=u.get("connection_id")
+            if wpp_ip_mode.is_reality(wpp_connections.get(registry,connection_id)):
+                if connection_id in reality_ids:
+                    for index,secret in enumerate(direct_secrets(u),1):
+                        vless_reality.append({"id":secret,"email":"panel:"+u["id"]+":"+str(index),"level":0})
+                continue
             profile=u.get("cdn") if isinstance(u.get("cdn"),dict) else {}
             if profile.get("enabled") and profile.get("provider")=="beget":
                 target=vless_beget
@@ -1062,6 +1098,10 @@ def sync_xray(d):
             for index,secret in enumerate(direct_secrets(u),1):
                 hysteria.append({"auth":secret,"email":"panel:"+u["id"]+":"+str(index),"level":0})
     inbounds=[]
+    vless_reality.extend(wpp_ip_mode.reality_probe_clients(registry))
+    if vless_reality:
+        reality=wpp_ip_mode.ensure_reality(wpp_ip_mode.host(),xray=XRAY_BIN)
+        inbounds.append(wpp_ip_mode.inbound(reality,vless_reality))
     if vless:
         inbounds.append({
             "tag":"vless-xhttp",
@@ -1317,33 +1357,19 @@ def collect_traffic(d=None):
         return _collect_traffic_unlocked(d)
 
 def enforce_traffic_limits(state):
-    before=load(); after=copy.deepcopy(before); exceeded=[]
-    for user in after.get("users",[]):
-        if user.get("subscription_id") or not user.get("enabled",True):
-            continue
-        limit=max(0,int(user.get("traffic_limit_bytes",0) or 0))
-        if not limit:
-            continue
-        usage=state.get(user.get("id"),{})
-        total=max(0,int(usage.get("up",0)))+max(0,int(usage.get("down",0)))
-        base=max(0,int(user.get("traffic_quota_base",0) or 0))
-        if max(0,total-base)<limit:
-            continue
-        user["enabled"]=False
-        user["disabled_reason"]="traffic_limit"
-        user["traffic_limit_reached_at"]=int(time.time())
-        exceeded.append(user.get("id"))
-    if not exceeded:
-        return []
-    save(after)
+    before=load();after=wpp_access.enforce(before,state)
+    if after==before:return []
+    runtime_changed={u['id']:u.get('enabled',True) for u in before['users']}!={u['id']:u.get('enabled',True) for u in after['users']}
     try:
-        apply(after,True,before)
+        if runtime_changed:apply(after,False,before)
+        save(after)
     except Exception:
-        save(before)
-        try: apply(before,True,after)
-        except Exception: pass
+        if runtime_changed:
+            try:apply(before,False,after)
+            except Exception:pass
         raise
-    return exceeded
+    return [u['id'] for u in after['users'] if not u.get('enabled',True)]
+
 
 def remove_old_units(d):
     keep={"web-proxy-user-"+u["id"]+".service" for u in d["users"] if u.get("enabled",True) and u.get("protocol","web") in ("web","mtproto")}
@@ -1473,6 +1499,7 @@ def apply(d,restart=True,previous=None):
         raise
 
 def add(protocol,name,requested_port=None,device_count=1,options=None):
+    device_count=direct_key_count(device_count,protocol)
     d=load()
     before=copy.deepcopy(d)
     options=options or {}
@@ -1483,12 +1510,10 @@ def add(protocol,name,requested_port=None,device_count=1,options=None):
     run("systemctl","daemon-reload",check=True)
     if protocol not in ("web","mtproto","vless","hysteria",*wpp_awg.PROTOCOLS,*wpp_extra_protocols.PROTOCOLS):
         raise RuntimeError("Unknown proxy protocol")
+    if wpp_ip_mode.ip_mode() and protocol=="naive":
+        raise ValueError("NaiveProxy требует свой домен.")
     if sum(not u.get("subscription_id") for u in d["users"])>=MAX_USERS:
         raise RuntimeError("Maximum panel users reached")
-    try: device_count=int(device_count)
-    except (TypeError,ValueError): raise ValueError("Количество устройств должно быть числом.")
-    if device_count<1 or device_count>20:
-        raise ValueError("Для отдельного подключения можно создать от 1 до 20 ключей устройств.")
     if protocol in (*wpp_awg.PROTOCOLS,*wpp_extra_protocols.PROTOCOLS) and device_count != 1:
         raise ValueError("Для этого протокола один профиль предназначен для одного устройства.")
     try: traffic_limit_gb=float(str(options.get("traffic_limit_gb",0) or 0).replace(",","."))
@@ -1501,12 +1526,14 @@ def add(protocol,name,requested_port=None,device_count=1,options=None):
         traffic_limit_gb=0
     u={"id":secrets.token_hex(8),"name":name.strip(),"protocol":protocol,"enabled":True,"created_at":int(time.time()),
        "max_devices":device_count,"traffic_limit_bytes":int(traffic_limit_gb*1024**3)}
+    wpp_access.update(u,options,{"up":0,"down":0},[protocol])
     connection_id=str(options.get("connection_id","")).strip()
     if connection_id:
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{2,63}",connection_id): raise ValueError("Некорректное подключение.")
-        if protocol in wpp_awg.PROTOCOLS and any(
+        if protocol in wpp_awg.PROTOCOLS and (any(
                 other.get("protocol") in wpp_awg.PROTOCOLS and other.get("connection_id")==connection_id
-                for other in d["users"]):
+                for other in d["users"]) or any(spec.get("id")==connection_id for sub in d["subscriptions"]
+                for spec in sub.get("connections",[]) if isinstance(spec,dict))):
             raise ValueError("Это AWG-подключение уже занято другим пользователем. Создайте или скопируйте отдельное AWG-подключение.")
         u["connection_id"]=connection_id
     if protocol in ("web","mtproto"):
@@ -1516,6 +1543,10 @@ def add(protocol,name,requested_port=None,device_count=1,options=None):
     elif protocol=="vless":
         device_secrets=[str(uuid.uuid4()) for _ in range(device_count)]
         u.update({"secret":device_secrets[0],"device_secrets":device_secrets,"backend_port":443})
+        if wpp_ip_mode.ip_mode():
+            if str(options.get("vless_route","direct"))=="cdn":
+                raise ValueError("CDN требует свой домен.")
+            u.setdefault("connection_id","vless-direct")
         cdn_profile=wpp_cdn.profile_from_request(options)
         if cdn_profile is not None:
             u["cdn"]=cdn_profile
@@ -1649,7 +1680,7 @@ def delete(uid):
         raise
     return True
 
-def edit_user(uid,enabled=None,name=None):
+def edit_user(uid,enabled=None,name=None,policy=None):
     before=load()
     target=next((u for u in before['users'] if u['id']==uid),None)
     if uid=='primary' or target is None or target.get('subscription_id'):
@@ -1659,43 +1690,47 @@ def edit_user(uid,enabled=None,name=None):
         raise ValueError('Имя должно содержать от 1 до 80 символов.')
     after=copy.deepcopy(before)
     user=next(u for u in after['users'] if u['id']==uid)
-    if enabled is not None:
-        user['enabled']=enabled
-        if enabled and target.get('disabled_reason')=='traffic_limit':
-            traffic=_load_traffic().get(uid,{})
-            user['traffic_quota_base']=max(0,int(traffic.get('up',0)))+max(0,int(traffic.get('down',0)))
-            user.pop('disabled_reason',None)
-            user.pop('traffic_limit_reached_at',None)
+    traffic_state=collect_traffic(before) if policy else _load_traffic()
+    total=wpp_access.totals([uid],traffic_state)
+    if enabled is not None:wpp_access.set_enabled(user,enabled,total)
+    if policy:wpp_access.update(user,policy,total,[user.get('protocol','web')])
     if name is not None: user['name']=name.strip()
     if after==before: return
     runtime_changed=user.get('enabled',True)!=target.get('enabled',True)
     if runtime_changed: collect_traffic(before)
-    save(after)
-    if runtime_changed:
-        try: apply(after,True,before)
-        except Exception:
-            save(before)
-            try: apply(before,True,after)
-            except Exception: raise RuntimeError('Не удалось восстановить службы. Проверьте VPS через SSH.')
-            raise
+    try:
+        if runtime_changed:apply(after,False,before)
+        save(after)
+    except Exception:
+        if runtime_changed:
+            try:apply(before,False,after)
+            except Exception:raise RuntimeError('Не удалось восстановить службы. Проверьте VPS через SSH.')
+        raise
 
 
-def direct_key_count(value):
+def direct_key_count(value, protocol):
+    # Stock MTProxy supports only 16 -S secrets per process.
+    maximum = 16 if protocol in ("web", "mtproto") else 20
     raw = str(value).strip()
-    if not re.fullmatch(r"[0-9]{1,2}", raw) or not 1 <= int(raw) <= 20:
-        raise ValueError("Укажите количество ключей от 1 до 20.")
+    if not re.fullmatch(r"[0-9]{1,2}", raw) or not 1 <= int(raw) <= maximum:
+        raise ValueError(f"Укажите количество ключей от 1 до {maximum}.")
     return int(raw)
 
 
-def edit_direct_key_count(uid, requested_count, current_count):
-    count = direct_key_count(requested_count)
-    before = load()
-    target = next((u for u in before["users"] if u.get("id") == uid), None)
+def direct_key_owner(data, uid):
+    target = next((u for u in data["users"] if u.get("id") == uid), None)
     if uid == "primary" or target is None or target.get("subscription_id") or target.get("federation_id"):
         raise ValueError("Отдельный клиент не найден или недоступен для изменения.")
+    return target
+
+
+def edit_direct_key_count(uid, requested_count, current_count):
+    before = load()
+    target = direct_key_owner(before, uid)
     protocol = target.get("protocol", "web")
     if protocol not in ("web", "mtproto", "vless", "hysteria"):
         raise ValueError("У этого подключения один ключ или профиль на клиента.")
+    count = direct_key_count(requested_count,protocol)
     current = direct_secrets(target)
     if count == len(current):
         return
@@ -1705,9 +1740,90 @@ def edit_direct_key_count(uid, requested_count, current_count):
     keys = current[:count]
     for _ in range(len(keys), count):
         keys.append(secrets.token_hex(16) if protocol in ("web", "mtproto") else str(uuid.uuid4()))
+    save_direct_keys(before, uid, keys)
+
+
+def web_key_owner(data, uid):
+    target = direct_key_owner(data, uid)
+    if target.get("protocol", "web") != "web":
+        raise ValueError("Эта операция доступна только для отдельных ключей WEB Proxy.")
+    return target
+
+
+def web_key_name(value):
+    if not isinstance(value, str):
+        raise ValueError("Некорректное имя ключа.")
+    name = value.strip()
+    if len(name) > 40 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in name):
+        raise ValueError("Имя ключа должно содержать до 40 символов без управляющих знаков.")
+    return name
+
+
+def web_key_names(user):
+    names = user.get("web_key_names")
+    return names.copy() if isinstance(names, dict) else {}
+
+
+def rename_web_key(uid, key_id, value):
+    name = web_key_name(value)
+    data = load()
+    target = web_key_owner(data, uid)
+    if not any(hashlib.sha256(key.encode()).hexdigest() == key_id for key in direct_secrets(target)):
+        raise ValueError("Ключ уже отозван или заменён. Обновите список клиентов.")
+    names = web_key_names(target)
+    if names.get(key_id, "") == name:
+        return
+    if name:
+        names[key_id] = name
+    else:
+        names.pop(key_id, None)
+    if names:
+        target["web_key_names"] = names
+    else:
+        target.pop("web_key_names", None)
+    save(data)
+
+
+def add_web_key(uid, current_count, value):
+    name = web_key_name(value)
+    before = load()
+    target = web_key_owner(before, uid)
+    current = direct_secrets(target)
+    if str(current_count) != str(len(current)):
+        raise ValueError("Количество ключей уже изменилось. Обновите список клиентов и повторите попытку.")
+    direct_key_count(len(current) + 1, "web")
+    key = secrets.token_hex(16)
+    names = web_key_names(target)
+    if name:
+        names[hashlib.sha256(key.encode()).hexdigest()] = name
+    save_direct_keys(before, uid, current + [key], names)
+
+
+def revoke_web_key(uid, key_id):
+    if not isinstance(key_id,str) or not re.fullmatch(r"[0-9a-f]{64}",key_id):
+        raise ValueError("Некорректный идентификатор ключа.")
+    before = load()
+    target = web_key_owner(before, uid)
+    current = direct_secrets(target)
+    remaining = [key for key in current if hashlib.sha256(key.encode()).hexdigest() != key_id]
+    if len(remaining) == len(current):
+        raise ValueError("Ключ уже отозван или заменён. Обновите список клиентов.")
+    if not remaining:
+        raise ValueError("Последний ключ можно отозвать, отключив или удалив подключение.")
+    save_direct_keys(before, uid, remaining)
+
+
+def save_direct_keys(before, uid, keys, key_names=None):
     after = copy.deepcopy(before)
     user = next(u for u in after["users"] if u["id"] == uid)
-    user.update(secret=keys[0], device_secrets=keys, max_devices=count)
+    user.update(secret=keys[0], device_secrets=keys, max_devices=len(keys))
+    if user.get("protocol", "web") == "web":
+        names = web_key_names(user) if key_names is None else key_names
+        user.pop("web_key_names", None)
+        current_ids = {hashlib.sha256(key.encode()).hexdigest() for key in keys}
+        retained = {key_id: name for key_id, name in names.items() if key_id in current_ids}
+        if retained:
+            user["web_key_names"] = retained
     if not user.get("enabled", True):
         save(after)
         return
@@ -1882,7 +1998,7 @@ def cascade_domain():
         with open("/etc/systemd/system/caddy.service.d/tproxy.conf",encoding="utf-8") as stream:
             match=re.search(r"(?m)^Environment=TPROXY_HOSTNAME=([^\s]+)$",stream.read())
         value=match.group(1) if match else ""
-    return wpp_cascade.hostname(value)
+    return value if wpp_ip_mode.is_ip(value) else wpp_cascade.hostname(value)
 
 def cascade_description():
     registry=wpp_connections.load(CONNECTIONS)
@@ -1890,19 +2006,20 @@ def cascade_description():
     with open(XRAY_PATH_FILE,encoding="utf-8") as stream: root=stream.read().strip()
     base={"tag":"vless-xhttp","listen":"127.0.0.1","port":10000,"protocol":"vless",
           "settings":{"clients":[],"decryption":"none"},
-          "streamSettings":{"network":"xhttp","security":"none","xhttpSettings":wpp_connections.effective_xhttp({"protocol":"vless",**connection},root)}}
+          "streamSettings":{"network":"xhttp","security":"none","xhttpSettings":wpp_cdn.server_xhttp(wpp_cdn.endpoint_path(root,"direct"))}}
     inbound=wpp_connections.apply_server_advanced(base,connection.get("advanced",{}),"vless")
     transport=inbound.get("streamSettings",{})
     settings=transport.get("xhttpSettings",{})
     if transport.get("network")!="xhttp" or settings.get("uplinkHTTPMethod","POST")!="POST":
-        raise ValueError("Служебный вход моста требует стандартный VLESS XHTTP с методом POST.")
+        raise ValueError("Служебный вход каскада требует стандартный VLESS XHTTP с методом POST.")
     return {"ok":True,"capabilities":[wpp_cascade.CAPABILITY],
             "listener_hash":wpp_cascade.listener_hash(inbound),
             "endpoint":wpp_cascade.endpoint({"host":cascade_domain(),"path":settings.get("path")},with_key=False)}
 
 def cascade_apply_runtime():
     data=load()
-    # A health key can start or stop Hysteria2 before any client keys exist.
+    # A health key can start or stop the Hysteria2 listener before there are
+    # any client keys. Keep UDP 443 in sync when that happens.
     registry=wpp_connections.ensure(CONNECTIONS,data["users"],persist=False)
     probe_active=bool(wpp_cascade.hysteria_probe_clients(wpp_cascade.load(CASCADE_STATE),registry))
     had_hysteria=False
@@ -1923,6 +2040,9 @@ def cascade_controller():
 
 def ssh_exit_ip():
     import socket
+    address=cascade_domain()
+    if wpp_ip_mode.is_ip(address):
+        return address
     try:
         value=Path('/etc/web-proxy-panel/mtproto-host').read_text().strip()
         return wpp_ssh_cascade.public_ip(value)
@@ -1933,6 +2053,19 @@ def ssh_exit_ip():
     raise ValueError('Укажите публичный IPv4 зарубежного сервера.')
 
 def ssh_cascade_probe(connection,host,port):
+    if wpp_ip_mode.is_reality(connection):
+        data=load()
+        registry=wpp_connections.ensure(CONNECTIONS,data["users"],persist=False)
+        def apply_probe():
+            sync_xray(data)
+            sync_firewall(data)
+        reality,key=wpp_ip_mode.ensure_probe(registry,connection['id'],apply_probe)
+        uri=wpp_ip_mode.link(reality,key,'',{'address':host,'port':port})
+        outbound=wpp_routing._vless_outbound(uri)
+        return wpp_cascade.probe(XRAY_BIN,None,client_outbound=outbound,details=True)
+    if connection['protocol'] in wpp_awg.PROTOCOLS:
+        import wpp_awg_bridge
+        return wpp_awg_bridge.probe(connection,load()['users'],host,port)
     if connection['protocol']=='hysteria':
         return cascade_hysteria_probe(connection,host=host,port=port)
     return wpp_cascade_ops.stable_probe(CASCADE_STATE,connection,cascade_domain(),cascade_description(),
@@ -1966,6 +2099,9 @@ def cascade_probe_current(connection):
     if kind=='panel':
         return ssh_cascade_probe(connection,cascade_domain(),443)
     entry=connection.get('config',{}).get('ssh_entry',{})
+    if wpp_ip_mode.is_reality(connection):
+        address=wpp_ip_mode.load_reality()['address']
+        return ssh_cascade_probe(connection,entry.get('host',address),entry.get('port',wpp_ip_mode.PORT))
     return ssh_cascade_probe(connection,entry.get('host',cascade_domain()),entry.get('port',443))
 
 
@@ -1975,39 +2111,106 @@ def cascade_operations():
 
 
 def ssh_cascade_controller():
-    return wpp_ssh_cascade.Controller(SSH_CASCADE_STATE,CONNECTIONS,cascade_domain(),ssh_exit_ip,ssh_cascade_probe)
+    return wpp_ssh_cascade.Controller(SSH_CASCADE_STATE,CONNECTIONS,cascade_domain(),ssh_exit_ip,ssh_cascade_probe,users=lambda:load()["users"])
+
+
+def provision_subscription_key(data, profile, previous):
+    protocol=profile["protocol"]
+    cid=profile["connection_id"]
+    registry=wpp_connections.load(CONNECTIONS)
+    connection=wpp_connections.get(registry,cid)
+    if not connection or not connection.get("enabled") or connection.get("protocol")!=protocol:
+        raise SubscriptionError("Подключение для отдельного ключа отключено или удалено.")
+    # Rotation can replace a live key at the same dedicated port. apply()
+    # stops the retired unit before it starts the replacement.
+    live_ids={user["id"] for user in data["users"]}
+    retiring_port=next((int(user["backend_port"]) for user in previous["users"]
+        if user.get("enabled",True) and user["id"] not in live_ids and user.get("protocol")==protocol
+        and user.get("subscription_id")==profile["subscription_id"] and user.get("connection_id")==cid),None)
+    if protocol in ("web","mtproto"):
+        requested=(connection["config"].get("port") or None) if protocol=="mtproto" else None
+        port,stats=alloc_ports(data,requested,retiring_port)
+        secret=secrets.token_hex(16)
+        return dict(secret=secret,device_secrets=[secret],backend_port=port,stats_port=stats)
+    if protocol in wpp_awg.PROTOCOLS:
+        connection=wpp_connections.claim_awg_port(CONNECTIONS,cid,data["users"])
+        return wpp_awg.new_user(protocol,data["users"],profile["id"],connection["config"]["port"],retiring_port)
+    connection=wpp_connections.claim_external_port(CONNECTIONS,cid)
+    port=int(connection["config"]["port"])
+    if port!=retiring_port and not any(user.get("connection_id")==cid for user in data["users"]) and port_in_use(port):
+        raise SubscriptionError("Порт %d уже занят другим сервисом."%port)
+    return dict(wpp_extra_protocols.new_user(protocol,profile["id"]),backend_port=port,
+                transport=str(connection["config"].get("transport","TCP")).upper())
+
 
 def subscription_command():
     try:
-        raw=sys.stdin.read(8193)
-        if len(raw)>8192: raise SubscriptionError("Request too large")
+        raw=sys.stdin.read(131073)
+        if len(raw)>131072: raise SubscriptionError("Request too large")
         request=json.loads(raw)
         if not isinstance(request,dict): raise SubscriptionError("Invalid request")
         before=load()
-        after,result=(issue_subscription if request.get("operation")=="fetch" else mutate_subscription)(before,request)
+        def provision_key(data,profile):
+            return provision_subscription_key(data,profile,before)
+        operation=request.get("operation")
+        if operation=="fetch":
+            after,result=issue_subscription(before,request,provision_key)
+        else:
+            state=collect_traffic(before) if request.get("access_policy_present") else _load_traffic()
+            after,result=mutate_subscription(before,request,state,provision_key)
+        if request.get('operation') in ('create','update'):
+            sub=next(s for s in after.get('subscriptions',[]) if s['id']==result['id'])
+            if wpp_access.has_policy(sub) and any(n.get('enabled',True) for n in wpp_nodes.load_nodes('/var/lib/tproxy-panel/nodes.json')):
+                raise SubscriptionError('Ограничения подписки пока доступны только на этой панели. При подключённых удалённых нодах используйте отдельное подключение или подписку без этих ограничений.')
+        if operation in ('create','update','rotate','toggle','set-enabled'):
+            sub=next(s for s in after['subscriptions'] if s['id']==result['id'])
+            draft=request.get('initial_keys',{}) if operation=='create' else {}
+            if draft:
+                if not isinstance(draft,dict) or not sub.get('enabled') or sub['max_devices']:
+                    raise SubscriptionError('Предварительные ключи доступны для активной подписки без HWID.')
+                if any(spec['protocol']=='mtproto' and spec['id'] in draft for spec in sub['connections']):
+                    with open(PRIMARY_SECRET,encoding='ascii') as stream:
+                        if normalize_proxy_secret(stream.read()) in draft.values():
+                            raise SubscriptionError('Ключ уже используется. Сгенерируйте новый.')
+            if sub.get('enabled') and not sub['max_devices'] and (operation=='create'
+                    or any(p in MANUAL_PROTOCOLS for p in sub['protocols'])):
+                if not any(not device.get('revoked') for device in sub['devices']):
+                    after,_=issue_subscription(after,{'token':sub['token']},provision_key,draft_keys=draft or None)
         changed=before["users"]!=after["users"]
         if changed:
             if any(u.get("enabled",True) and u.get("protocol")=="hysteria" for u in after["users"]):
                 run(XRAY_TLS_SYNC,check=True)
             collect_traffic(before)
+            before_keys={u["id"]:u for u in before["users"] if u.get("protocol") in MANUAL_PROTOCOLS}
+            after_keys={u["id"]:u for u in after["users"] if u.get("protocol") in MANUAL_PROTOCOLS}
             try:
-                sync_firewall(after)
-                sync_xray(after)
-                save(after)
+                if before_keys!=after_keys:
+                    save(after)
+                    apply(after,True,before)
+                else:
+                    sync_firewall(after)
+                    sync_xray(after)
+                    save(after)
             except Exception:
                 # Database remains unchanged until both runtime components pass.
                 # Restore only managed Xray/firewall; never restart WEB backends.
                 try:
-                    sync_firewall(before)
-                    sync_xray(before)
+                    if before_keys!=after_keys:
+                        save(before)
+                        apply(before,True,after)
+                    else:
+                        sync_firewall(before)
+                        sync_xray(before)
                 except Exception:
                     raise RuntimeError("Не удалось восстановить службы после ошибки; требуется диагностика VPS.")
                 raise
         elif after!=before:
             save(after)
         print(json.dumps(result,ensure_ascii=True))
-    except SubscriptionError as exc:
+    except (SubscriptionError,wpp_access.AccessError) as exc:
         print(json.dumps({"ok":False,"status":exc.status,"code":exc.code,"message":str(exc)},ensure_ascii=True))
+    except (wpp_connections.ConnectionError,ValueError) as exc:
+        print(json.dumps({"ok":False,"status":400,"code":"invalid","message":str(exc)},ensure_ascii=True))
     except Exception:
         print(json.dumps({"ok":False,"status":503,"code":"backend","message":"Не удалось применить подписку. Проверьте Xray и TLS на сервере."}))
 
@@ -2042,7 +2245,7 @@ elif cmd=="cascade-cleanup": print(json.dumps({"ok":True,"cleanup_pending":casca
 elif cmd=="ssh-cascade":
     try: print(json.dumps(ssh_cascade_controller().execute(json.load(sys.stdin)),ensure_ascii=True))
     except (wpp_ssh_cascade.SSHError,wpp_cascade.CascadeError) as exc:
-        print(json.dumps({'ok':False,'message':str(exc),'pending_commit':os.path.exists(SSH_CASCADE_STATE+'.transaction')},ensure_ascii=True))
+        print(json.dumps({'ok':False,'message':str(exc)},ensure_ascii=True))
 elif cmd=="ssh-cascade-cleanup":print(json.dumps({'ok':True,'cleanup_pending':ssh_cascade_controller().cleanup()}))
 elif cmd in ("cascade-save","cascade-check"):
     print(json.dumps(cascade_controller().execute(json.load(sys.stdin),check_only=cmd=="cascade-check")))
@@ -2066,9 +2269,25 @@ elif cmd=="set-user":
 elif cmd=="rename-user":
     edit_user(sys.argv[2],name=sys.argv[3])
     print(json.dumps({'ok':True}))
+elif cmd=="update-user":
+    request=json.load(sys.stdin)
+    edit_user(request.get('id',''),name=request.get('name'),policy=request)
+    print(json.dumps({'ok':True}))
 elif cmd=="direct-key-count":
     request = json.load(sys.stdin)
     edit_direct_key_count(request.get("id", ""), request.get("count"), request.get("current_count"))
+    print(json.dumps({"ok": True}))
+elif cmd=="revoke-web-key":
+    request = json.load(sys.stdin)
+    revoke_web_key(request.get("id", ""), request.get("key_id"))
+    print(json.dumps({"ok": True}))
+elif cmd=="rename-web-key":
+    request = json.load(sys.stdin)
+    rename_web_key(request.get("id", ""), request.get("key_id"), request.get("key_name", ""))
+    print(json.dumps({"ok": True}))
+elif cmd=="add-web-key":
+    request = json.load(sys.stdin)
+    add_web_key(request.get("id", ""), request.get("current_count"), request.get("key_name", ""))
     print(json.dumps({"ok": True}))
 elif cmd=="set-secret": set_secret(json.load(sys.stdin))
 elif cmd=="mtproxy-economy": print(json.dumps(set_mtproxy_economy(json.load(sys.stdin)),ensure_ascii=True))
@@ -2079,6 +2298,7 @@ elif cmd=="firewall-maintain": maintain_firewall(load())
 elif cmd=="traffic":
     traffic_state=collect_traffic()
     enforce_traffic_limits(traffic_state)
+    wpp_openflux.enforce_access_deadlines()
     print(json.dumps(traffic_state,ensure_ascii=True))
 elif cmd=="users": print(json.dumps(load(),ensure_ascii=True))
 else: raise SystemExit("usage: init|add|delete|set-user|rename-user|set-secret|mtproxy-economy|mtproxy-economy-status|sync|firewall|firewall-maintain|traffic|users")
@@ -2195,7 +2415,9 @@ read_live_certificate() {
 
 if [[ "$MODE" != "sync" ]]; then
     needs_attention=0
-    if ! read_live_certificate || ! openssl x509 -in "$LIVE_CERT" -noout -checkend 1209600 >/dev/null 2>&1; then
+    renew_check=1209600
+    if python3 /opt/tproxy-panel/wpp_ip_mode.py is-ip "$DOMAIN"; then renew_check=86400; fi
+    if ! read_live_certificate || ! openssl x509 -in "$LIVE_CERT" -noout -checkend "$renew_check" >/dev/null 2>&1; then
         needs_attention=1
     fi
     if [[ "$MODE" == "--force" || "$needs_attention" == 1 ]]; then
@@ -2364,6 +2586,21 @@ if ! /usr/local/sbin/web-panel-proxy-sync-tls; then
     echo "      NOTE: Caddy certificate is not available to Xray yet; VLESS remains available, while Hysteria 2 can be created after certificate issuance."
 fi
 
+python3 - "$APP_DIR" "$DOMAIN" "$XRAY_BIN" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import wpp_ip_mode
+if wpp_ip_mode.is_ip(sys.argv[2]):
+    wpp_ip_mode.ensure_reality(sys.argv[2], xray=sys.argv[3])
+PY
+
+cat > /usr/local/sbin/web-panel-proxy-domain <<'SH'
+#!/usr/bin/env bash
+if [[ $# != 1 ]]; then echo "Usage: web-panel-proxy-domain example.com" >&2; exit 2; fi
+exec /usr/bin/python3 -B /opt/tproxy-panel/wpp_ip_mode.py attach-domain "$1"
+SH
+chmod 0750 /usr/local/sbin/web-panel-proxy-domain
+
 echo "[2/6] Writing panel..."
 
 cat > "$APP_FILE" <<'PY'
@@ -2388,10 +2625,12 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 from collections import defaultdict, deque
-from wpp_subscriptions import PREFIX as SUB_PREFIX
+from wpp_subscriptions import (PREFIX as SUB_PREFIX, IMPORT_PROTOCOLS, SUBSCRIPTION_PROTOCOLS,
+                               public_url as subscription_public_url, public_locator, active_public_subscription)
 from wpp_subscription_dashboard import render as subscription_dashboard
-from wpp_panel_extras import preview_document
-from wpp_ui import CSS as PANEL_CSS, COMMON_JS as PANEL_COMMON_JS, page_layout, login_ui, dashboard_body, dashboard_page, users_ui, editor_ui, openflux_ui, client_records, nodes_ui, updates_ui, openflux_import_uri, cdn_doctor_ui, connections_ui, routing_ui
+import wpp_external_subscriptions as external_subs
+from wpp_panel_extras import preview_document, thumbnail_document
+from wpp_ui import CSS as PANEL_CSS, COMMON_JS as PANEL_COMMON_JS, page_layout, login_ui, dashboard_body, dashboard_page, users_ui, editor_ui, openflux_ui, client_records, nodes_ui, updates_ui, openflux_import_uri, cdn_doctor_ui, connections_ui, routing_ui, client_editor
 from wpp_ui import happ_import_link
 from wpp_presets import presets as preset_library
 import wpp_metrics as server_metrics
@@ -2404,12 +2643,15 @@ import wpp_extra_protocols as extra_protocols
 import wpp_cdn as cdn
 import wpp_cdn_doctor as cdn_doctor
 import wpp_connections as connection_store
+import wpp_domain_web
+from wpp_ui import domain_settings, domain_progress
+import wpp_ip_mode
 import wpp_backup as backup_store
 import wpp_routing as routing_store
+import wpp_access as access_store
 import wpp_cascade_ops as cascade_ops_store
 import wpp_cascade_ui as cascade_ui_store
 import wpp_cascade as cascade_store
-import wpp_ssh_cascade as ssh_store
 
 HOST="127.0.0.1"
 PORT=8090
@@ -2423,6 +2665,7 @@ PROFILES="/etc/tproxy-server/profiles.json"
 USERS="/etc/web-proxy-panel/users.json"
 CONNECTIONS_FILE="/etc/web-proxy-panel/connections.json"
 CASCADE_STATE_FILE="/etc/web-proxy-panel/cascades.json"
+AWG_BRIDGE_STATE="/etc/web-proxy-panel/ssh-cascades.json"
 ROUTING_FILE="/var/lib/tproxy-panel/routing.json"
 OPENCCK_RU_CACHE="/var/lib/tproxy-panel/opencck-ru-amnezia.json"
 XRAY_RUNTIME_CONFIG="/etc/web-panel-proxy-xray/config.json"
@@ -2552,7 +2795,7 @@ def users():
     try:
         with open(USERS,encoding="utf-8") as f: return json.load(f).get("users",[])
     except Exception: return []
-def selected_connection_specs(form):
+def selected_connection_specs(form, allow_empty=False):
     registry=connection_store.ensure(CONNECTIONS_FILE,users())
     country=node_api.location_prefix(node_api.load_location(LOCATION_FILE))
     selected=[]
@@ -2560,17 +2803,14 @@ def selected_connection_specs(form):
         if not connection_store.selectable(item): continue
         cid=str(item.get("id",""))
         if form.get("connection_"+cid)!="1": continue
-        if not item.get("enabled") or item.get("protocol") not in ("vless","hysteria"):
+        if not item.get("enabled") or item.get("protocol") not in SUBSCRIPTION_PROTOCOLS:
             continue
-        request=connection_store.request_for_connection(item)
         connection_name=str(item.get("name","Подключение"))
         display_name=connection_name if connection_name.startswith(country+" · ") else country+" · "+connection_name
-        spec={"id":cid,"name":display_name,"protocol":item.get("protocol")}
-        if item.get("protocol")=="vless":
-            profile=cdn.profile_from_request(request)
-            if profile is not None: spec["cdn"]=profile
+        spec=connection_store.subscription_spec(item)
+        spec["name"]=display_name
         selected.append(spec)
-    if not selected: raise connection_store.ConnectionError("Выберите хотя бы одно включённое подключение VLESS или Hysteria2.")
+    if not selected and not allow_empty: raise connection_store.ConnectionError("Выберите подключение или добавьте внешнюю ссылку.")
     return selected
 def traffic():
     try:
@@ -2850,7 +3090,9 @@ def get_preset(preset_id):
 
 def ctl(*args):
     r=subprocess.run([MANAGER,*args],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=60)
-    if r.returncode: raise RuntimeError(r.stderr.strip() or "manager failed")
+    if r.returncode:
+        if "AccessError: " in r.stderr:raise ValueError(r.stderr.rsplit("AccessError: ",1)[-1].strip())
+        raise RuntimeError(r.stderr.strip() or "manager failed")
     return json.loads(r.stdout) if r.stdout.strip() else None
 def repair_local_cdn(xray_path):
     """Rebuild WPP-owned local components, validating Caddy before activation."""
@@ -2939,13 +3181,13 @@ def ctl_subscription(request):
     return {"ok":False,"status":503,"message":"Менеджер занят или недоступен. Повторите позже."}
 def ctl_manager_json(command,request):
     r=subprocess.run([MANAGER,command],input=json.dumps(request),stdout=subprocess.PIPE,
-                     stderr=subprocess.PIPE,text=True,timeout=600 if command.startswith("cascade-") or command=="ssh-cascade" else 180)
+                     stderr=subprocess.PIPE,text=True,timeout=600 if command.startswith("cascade-") or command == "ssh-cascade" else 180)
     if r.returncode:
         message=r.stderr.strip() or "manager failed"
         marker="ServiceError: "
         if marker in message:
             raise extra_protocols.ServiceError(message.rsplit(marker,1)[-1].strip())
-        for marker in ("ValueError: ","ConnectionError: ","CascadeError: "):
+        for marker in ("ValueError: ","AccessError: ","ConnectionError: ","CascadeError: "):
             if marker in message: raise ValueError(message.rsplit(marker,1)[-1].strip())
         raise RuntimeError(message)
     value=json.loads(r.stdout)
@@ -3003,6 +3245,27 @@ def proxy_connection(user):
         return connection_store.get(registry,user.get("connection_id",""))
     except Exception:
         return None
+def awg_config_for(user,name):
+    if os.path.isfile(AWG_BRIDGE_STATE+".transaction"):
+        raise connection_store.ssh_cascade.SSHError("Мост сейчас сохраняется. Повторите скачивание после завершения.")
+    registry=connection_store.load(CONNECTIONS_FILE)
+    if not user.get("connection_id"):
+        matches=[row for row in registry["connections"] if row.get("protocol")==user["protocol"]
+                 and row.get("config",{}).get("port")==int(user["backend_port"])]
+        if len(matches)==1:
+            user={**user,"connection_id":matches[0]["id"]}
+    connection=connection_store.get(registry,user.get("connection_id",""))
+    if connection is None or connection.get("protocol")!=user["protocol"]:
+        raise connection_store.ssh_cascade.SSHError("Подключение для этого AWG-профиля не найдено.")
+    if connection.get("config",{}).get("port") not in (0,None,int(user["backend_port"])):
+        raise connection_store.ssh_cascade.SSHError("UDP-порт клиента расходится с настройками подключения AWG.")
+    state=connection_store.ssh_cascade.load(AWG_BRIDGE_STATE)
+    connection_store.ssh_cascade.awg_entry(connection,state,int(user["backend_port"]))
+    try: route_state=routing_store.load(ROUTING_FILE)
+    except routing_store.RoutingError: route_state={"profiles":{},"awg_profiles":{}}
+    routes=routing_store.awg_allowed_ips(route_state,connection["id"])
+    return awg.client_config(user,DOMAIN,name,routes,connection=connection)
+
 def proxy_connection_name(user,fallback):
     if not user: return fallback
     connection=proxy_connection(user)
@@ -3021,6 +3284,11 @@ def connections_with_runtime(connections):
     for item in result:
         protocol=item.get("protocol")
         cfg=item.get("config") if isinstance(item.get("config"),dict) else {}
+        if wpp_ip_mode.is_reality(item):
+            # The public editor must never receive the private REALITY key.
+            item["runtime_inbound"]={}
+            item["runtime_routing"]={}
+            continue
         tag=connection_store.inbound_tag(item) if protocol in ("vless","hysteria") else ""
         if tag and tag in by_tag:
             item["runtime_inbound"]=copy.deepcopy(by_tag[tag])
@@ -3033,7 +3301,7 @@ def connections_with_runtime(connections):
                 ports={"direct":10000,"cdn":10001,"beget":10002,"selectel":10003,"vk":10004,"timeweb":10005}
                 base={"tag":tag,"listen":"127.0.0.1","port":ports[bucket],"protocol":"vless",
                       "settings":{"clients":[],"decryption":"none"},
-                      "streamSettings":{"network":"xhttp","security":"none","xhttpSettings":connection_store.effective_xhttp(item,xray_path())},
+                      "streamSettings":{"network":"xhttp","security":"none","xhttpSettings":cdn.server_xhttp(cdn.endpoint_path(xray_path(),bucket),True if bucket=="cdn" else bucket)},
                       "sniffing":{"enabled":True,"destOverride":["http","tls","quic"],"routeOnly":True}}
             else:
                 base={"tag":tag,"listen":"0.0.0.0","port":8443,"protocol":"hysteria",
@@ -3060,29 +3328,28 @@ def proxy_link(protocol,secret,port=443,name="Proxy",username=""):
     protocol_label={"vless":"VLESS","hysteria":"Hysteria2","awg20":"AWG 2.0","awg31":"AWG 3.1"}.get(protocol,protocol)
     user=proxy_user(protocol,secret)
     if not (name.startswith("🌐") or (name and 0x1F1E6 <= ord(name[0]) <= 0x1F1FF)):
-        name=node_api.location_prefix(node_api.load_location(LOCATION_FILE))+" · "+proxy_connection_name(user,protocol_label)
+        name=node_api.node_connection_label(node_api.load_location(LOCATION_FILE),proxy_connection_name(user,protocol_label))
     label=quote(name or "Proxy",safe="")
     if protocol=="vless":
-        route=cdn.vless_route(DOMAIN,user.get("cdn") if user else None)
         connection=proxy_connection(user)
+        if wpp_ip_mode.is_reality(connection):
+            reality=wpp_ip_mode.load_reality()
+            route=connection_store.ssh_cascade.apply_client({"address":reality["address"],"port":wpp_ip_mode.PORT},connection)
+            return wpp_ip_mode.link(reality,secret,label,route)
+        route=cdn.vless_route(DOMAIN,user.get("cdn") if user else None)
         if connection:
-            if not route["enabled"]:
-                route["fingerprint"]=connection.get("config",{}).get("fingerprint","chrome")
-            if connection.get("advanced",{}).get("inbound") or connection.get("advanced",{}).get("server"):
-                route["extra"]=None
+            route=connection_store.apply_client_advanced(route,connection.get("advanced",{}))
             route=connection_store.ssh_cascade.apply_client(route,connection)
         route_path=cdn.client_endpoint_path(xray_path(),route.get("path_variant","cdn" if route["enabled"] else "direct"))
         if connection:
-            xhttp=connection_store.effective_xhttp(connection,xray_path())
+            xhttp=connection.get("advanced",{}).get("inbound",{}).get("streamSettings",{}).get("xhttpSettings",{})
             route_path=connection_store.client_path(connection,xray_path())
-            route["extra"]={**(route.get("extra") or {}),**{key:value for key,value in xhttp.items() if key not in ("path","mode","host")}}
-            route=connection_store.apply_client_advanced(route,connection.get("advanced",{}))
             if xhttp.get("mode") and xhttp["mode"]!="auto":
                 route["mode"]=xhttp["mode"]
                 if route.get("extra") and "mode" in route["extra"]: route["extra"]["mode"]=xhttp["mode"]
+            route["extra"]={**(route.get("extra") or {}),**{key:value for key,value in xhttp.items() if key not in ("path","mode","host")}}
         query_values={"encryption":"none","security":"tls","sni":route["sni"],"fp":route["fingerprint"],"type":"xhttp","host":route["host"],"path":route_path,"mode":route["mode"],"alpn":",".join(route.get("alpn") or ["h2"])}
         if route.get("extra"):
-            route["extra"]["mode"]=route["mode"]
             query_values["extra"]=json.dumps(route["extra"],ensure_ascii=True,separators=(",",":"))
         query=urlencode(query_values)
         return "vless://"+quote(secret,safe="-")+"@"+route["address"]+":"+str(route.get("port",443))+"?"+query+"#"+label
@@ -3093,10 +3360,8 @@ def proxy_link(protocol,secret,port=443,name="Proxy",username=""):
     if protocol in awg.PROTOCOLS:
         user=next((u for u in users() if u.get("protocol")==protocol and secrets.compare_digest(str(u.get("secret","")),str(secret))),None)
         if user is None: raise RuntimeError("Профиль AWG не найден")
-        try: route_state=routing_store.load(ROUTING_FILE)
-        except routing_store.RoutingError: route_state={"profiles":{},"awg_profiles":{}}
-        routes=routing_store.awg_allowed_ips(route_state,user.get("connection_id",""))
-        return awg.client_config(user,DOMAIN,name,routes)
+        try: return awg_config_for(user,name)
+        except connection_store.ssh_cascade.SSHError: return ""
     if protocol in extra_protocols.PROTOCOLS:
         user=proxy_user(protocol,secret)
         connection=proxy_connection(user)
@@ -3112,11 +3377,11 @@ def layout(title,body,active=""):
 class Handler(BaseHTTPRequestHandler):
     timeout=20
     def log_message(self,*a): pass
-    def send_html(self,s,code=200):
+    def send_html(self,s,code=200,*,connect_origin=""):
         b=s.encode(); self.send_response(code); self.send_header("Content-Type","text/html; charset=utf-8"); self.send_header("Content-Length",str(len(b))); self.send_header("Cache-Control","no-store"); self.send_header("X-Frame-Options","DENY"); self.send_header("X-Content-Type-Options","nosniff"); self.send_header("Referrer-Policy","no-referrer")
         # srcdoc is inline content. Deny network frame navigations as well as
         # requests from within the sandbox, including location/meta refresh.
-        self.send_header("Content-Security-Policy","default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy","default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; connect-src 'self'"+(" "+connect_origin if connect_origin else "")+"; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
         self.end_headers(); self.wfile.write(b)
     def send_data(self,body,code=200,mime="text/plain; charset=utf-8",headers=None):
         raw=body.encode("utf-8")
@@ -3187,7 +3452,7 @@ class Handler(BaseHTTPRequestHandler):
         try: n=int(self.headers.get("Content-Length","0"))
         except ValueError: n=0
         if n < 0 or n > max_bytes: raise ValueError("Invalid form size")
-        return {k:v[-1] for k,v in parse_qs(self.rfile.read(n).decode("utf-8"),max_num_fields=32).items()}
+        return {k:v[-1] for k,v in parse_qs(self.rfile.read(n).decode("utf-8"),max_num_fields=48).items()}
     def auth(self):
         c=cookies.SimpleCookie(self.headers.get("Cookie","")); v=c.get("sid")
         if not v:return False
@@ -3222,13 +3487,17 @@ class Handler(BaseHTTPRequestHandler):
         value=json.loads(self.rfile.read(length).decode("utf-8"))
         if not isinstance(value,dict): raise ValueError("JSON object required")
         return value
+    def send_domain_progress(self,job):
+        body,origin=domain_progress(PANEL_PATH,job)
+        self.send_html(layout("Подключение домена",body,"settings"),connect_origin=origin)
+
     def do_GET(self):
         path=urlparse(self.path).path
         if path.startswith(node_api.API_PREFIX+"/"):
             if not self.api_auth(): return
             if path==node_api.API_PREFIX+"/status":
                 loc=node_api.load_location(LOCATION_FILE)
-                self.send_json({"ok":True,"api_version":1,"version":"2.9.1","domain":DOMAIN,
+                self.send_json({"ok":True,"api_version":1,"version":"3.0.0","domain":DOMAIN,
                     "location":loc,"capabilities":["vless","hysteria","federation",cascade_store.CAPABILITY]}); return
             if path==node_api.API_PREFIX+"/cascade/health":
                 try:self.send_json(ctl_manager_json('cascade-health',{}))
@@ -3261,6 +3530,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path==PANEL_PATH+"/__assets/awg-routing-guide.mp4":
             self.send_mp4(AWG_GUIDE)
+            return
+        if path.startswith(PANEL_PATH+"/domain-ready/"):
+            origin=self.headers.get("Origin","")
+            job_id=path.rsplit("/",1)[1]
+            if wpp_domain_web.ready(job_id,origin,DOMAIN):
+                self.send_data('{"ready":true}',mime="application/json",headers={
+                    "Access-Control-Allow-Origin":origin,"Vary":"Origin"})
+            else:
+                self.send_data("",404)
             return
         if path==PANEL_PATH+"/__health":
             self.send_response(200)
@@ -3300,6 +3578,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.auth():
             self.redirect("/login"); return
 
+        if wpp_ip_mode.is_ip(DOMAIN) and path in {PANEL_PATH+name for name in ("/nodes","/cdn-doctor","/smartdns","/smartdns-status","/smartdns-access","/smartdns-profile","/smartdns-installer")}:
+            self.send_html(layout("Требуется домен",'<p class="note">Этот раздел будет доступен после добавления домена.</p>',"settings"),403);return
+
         if path==PANEL_PATH or path==PANEL_PATH+"/":
             self.redirect("/dashboard"); return
 
@@ -3332,6 +3613,30 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:self.send_json({'ok':False,'message':'Не удалось прочитать мониторинг.'},503)
             return
 
+        if path==PANEL_PATH+'/preset-preview':
+            preset_id=parse_qs(urlparse(self.path).query).get('id',[''])[0]
+            if not re.fullmatch(r'custom-[0-9a-f]{16}',preset_id):
+                self.send_json({'ok':False,'message':'Заглушка не найдена.'},404);return
+            try: preset=get_preset(preset_id)
+            except ValueError:
+                self.send_json({'ok':False,'message':'Заглушка не найдена.'},404);return
+            self.send_json({'ok':True,'document':thumbnail_document(preset['html'])});return
+
+        if path==PANEL_PATH+'/client-editor':
+            uid=parse_qs(urlparse(self.path).query).get('id',[''])[0]
+            if uid!='primary' and not re.fullmatch(r'[0-9a-f]{16}',uid):
+                self.send_json({'ok':False,'message':'Клиент не найден.'},404);return
+            current_users=users()
+            registry=connection_store.ensure(CONNECTIONS_FILE,current_users)
+            profiles=[{'id':'primary','name':'Основной WEB Proxy','secret':primary(),'protocol':'web','enabled':True,'backend_port':443}]+current_users
+            try:routing_profiles=routing_store.load(ROUTING_FILE).get('profiles',{})
+            except routing_store.RoutingError:routing_profiles={}
+            counters=traffic()
+            records=client_records(subscription_registry(),profiles,counters,DOMAIN,proxy_link,routing_profiles,direct_profile_url)
+            record=next((row for row in records if str(row['id'])==uid),None)
+            if record is None:self.send_json({'ok':False,'message':'Клиент не найден.'},404);return
+            markup=client_editor(record,profiles,PANEL_PATH,DOMAIN,self.csrf(),counters,proxy_link,registry['connections'],routing_profiles,direct_profile_url)
+            self.send_json({'ok':True,'html':markup});return
         if path==PANEL_PATH+"/users":
             current_users=users()
             registry=connection_store.ensure(CONNECTIONS_FILE,current_users)
@@ -3341,7 +3646,7 @@ class Handler(BaseHTTPRequestHandler):
             body=users_ui(subscription_registry(),profiles,traffic(),PANEL_PATH,DOMAIN,self.csrf(),proxy_link,
                           openflux.profile_states(),registry["connections"],
                           node_api.location_prefix(node_api.load_location(LOCATION_FILE)),
-                          routing_profiles,direct_profile_url)
+                          routing_profiles,direct_profile_url,lazy_editor_url=PANEL_PATH+'/client-editor')
             self.send_html(layout("Клиенты",body,"users")); return
         if path==PANEL_PATH+"/connections":
             current_users=users()
@@ -3358,7 +3663,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_html(layout('Мониторинг',body,'monitoring'))
             else:
                 body=cascade_ui_store.page(registry['connections'],nodes,node_api.load_location(LOCATION_FILE),DOMAIN,PANEL_PATH,self.csrf())
-                self.send_html(layout('Мост',body,'cascade'))
+                self.send_html(layout('Каскад',body,'cascade'))
             return
         if path==PANEL_PATH+"/routing":
             current_users=users()
@@ -3394,7 +3699,7 @@ class Handler(BaseHTTPRequestHandler):
             sid=parse_qs(urlparse(self.path).query).get("id",[""])[0]
             sub=next((s for s in subscription_registry() if s["id"]==sid),None)
             if sub is None: self.send_html("Not found",404); return
-            try: self.send_png(qr_png_bytes("https://"+DOMAIN+SUB_PREFIX+sub["token"]))
+            try: self.send_png(qr_png_bytes(subscription_public_url(DOMAIN,sub)))
             except (OSError,subprocess.SubprocessError): self.send_json({'message':'Не удалось сформировать QR. Проверьте qrencode на сервере.'},503)
             return
 
@@ -3437,11 +3742,15 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_html("Not found",404); return
                 if protocol in ("web","vless") and port!="443":
                     self.send_html("Not found",404); return
-                if protocol=="mieru" and query.get("format",[""])[0]=="native":
+                if protocol in awg.PROTOCOLS:
+                    link=awg_config_for(matching,matching.get("name","AWG"))
+                elif protocol=="mieru" and query.get("format",[""])[0]=="native":
                     link=extra_protocols.native_client_link(matching,proxy_connection(matching),DOMAIN)
                 else:
                     link=proxy_link(protocol,q,expected,matching.get("name","Proxy"),matching.get("username",""))
                 self.send_png(qr_png_bytes(link))
+            except connection_store.ssh_cascade.SSHError as error:
+                self.send_json({"message":str(error)},409)
             except Exception:self.send_json({'message':'Не удалось сформировать QR. Проверьте qrencode на сервере.'},503)
             return
 
@@ -3452,12 +3761,11 @@ class Handler(BaseHTTPRequestHandler):
             user=next((u for u in users() if u.get("id")==uid and u.get("protocol") in awg.PROTOCOLS),None)
             if user is None: self.send_html("Not found",404); return
             try:
-                try: route_state=routing_store.load(ROUTING_FILE)
-                except routing_store.RoutingError: route_state={"profiles":{},"awg_profiles":{}}
-                routes=routing_store.awg_allowed_ips(route_state,user.get("connection_id",""))
-                config=awg.client_config(user,DOMAIN,user.get("name","AWG"),routes)
+                config=awg_config_for(user,user.get("name","AWG"))
                 self.send_data(config,mime="text/plain; charset=utf-8",
                     headers={"Content-Disposition":"attachment; filename=\"wpp-%s.conf\""%uid})
+            except connection_store.ssh_cascade.SSHError as error:
+                self.send_html(esc(str(error)),409)
             except Exception:
                 self.send_html("Не удалось сформировать конфигурацию AWG.",503)
             return
@@ -3486,6 +3794,21 @@ class Handler(BaseHTTPRequestHandler):
             return
 
 
+        if path==PANEL_PATH+"/domain-progress":
+            job=wpp_domain_web.status()
+            if wpp_ip_mode.is_ip(DOMAIN) and job.get("previous")==DOMAIN:
+                self.send_domain_progress(job)
+            else:
+                self.redirect("/settings")
+            return
+        if path.startswith(PANEL_PATH+"/domain-status/"):
+            job=wpp_domain_web.status()
+            job_id=path.rsplit("/",1)[1]
+            if job.get("id")==job_id and job.get("previous")==DOMAIN:
+                self.send_json({"state":job["state"],"message":job["message"]})
+            else:
+                self.send_json({},404)
+            return
         if path==PANEL_PATH+"/settings":
             token=esc(self.csrf())
             has_draft=os.path.exists(SITE_DRAFT)
@@ -3495,7 +3818,9 @@ class Handler(BaseHTTPRequestHandler):
                 else: site_html=read_site_html()
             except Exception: site_html="<!-- Не удалось прочитать исходник -->"
             editor=editor_ui(site_html,PANEL_PATH,self.csrf(),all_presets(),has_draft)
+            domain_card=domain_settings(PANEL_PATH,self.csrf(),DOMAIN,wpp_domain_web.status())
             body=f'''<div class="page-head"><div><span class="eyebrow">WPP / STUDIO</span><h1>Настройки</h1><p>Оформление сайта, резервная копия и доступ к панели</p></div></div>
+{domain_card}
 {editor}
 <div class="card"><div class="card-title"><div><h2>Резервная копия настроек</h2><p class="muted">Клиенты, подписки, ключи, подключения, ноды, OpenFlux, сайт и учётная запись панели</p></div><span class="pill">Хранится на вашем компьютере</span></div><div class="note"><b>Архив содержит пароль и секретные ключи.</b> Храните его в безопасном месте. После восстановления действуют логин и пароль из архива. На VPS постоянные копии не создаются.</div><div class="actions" style="margin-top:16px"><a class="btn primary" href="{PANEL_PATH}/backup-download">Скачать резервную копию</a><label class="btn" for="backupFile">Выбрать архив</label><input id="backupFile" type="file" accept=".zip,application/zip" hidden><button type="button" id="restoreBackup" disabled>Установить копию</button><small id="backupStatus" role="status"></small></div></div>
 <div class=card><h2>Пароль администратора</h2><form method=post action="{PANEL_PATH}/password"><input type=hidden name=csrf value="{token}"><label for="adminNewPassword">Новый пароль</label><input id="adminNewPassword" type=password name=a minlength=3 required autocomplete=new-password><div class="actions" style="margin-top:16px"><button class="btn primary">Сохранить пароль</button><small>Минимум 3 символа · смена пароля завершит все сессии панели</small></div></form></div>'''
@@ -3612,6 +3937,22 @@ class Handler(BaseHTTPRequestHandler):
             self.redirect("/login")
             return
 
+        if path==PANEL_PATH+"/domain-action":
+            try: form=self.form(4096)
+            except (ValueError,UnicodeDecodeError):
+                self.send_html("Некорректный запрос.",400);return
+            if not self.valid_csrf(form):
+                self.send_html("Недействительный запрос. Обновите страницу.",403);return
+            try:
+                job=wpp_domain_web.start(form.get("domain",""),DOMAIN)
+            except (OSError,ValueError,subprocess.SubprocessError) as error:
+                message=str(error) if isinstance(error,ValueError) else "Не удалось начать подключение. Повторите попытку."
+                body=f'<p class="note">{esc(message)}</p>'+domain_settings(PANEL_PATH,self.csrf(),DOMAIN,wpp_domain_web.status())
+                self.send_html(layout("Домен панели",body,"settings"),400 if isinstance(error,ValueError) else 503)
+            else:
+                self.send_domain_progress(job)
+            return
+
         if path==PANEL_PATH+"/backup-restore":
             if not secrets.compare_digest(self.headers.get("X-WPP-CSRF",""),self.csrf()):
                 self.send_json({"ok":False,"message":"Недействительный запрос. Обновите страницу."},403); return
@@ -3668,6 +4009,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_csrf(form):
             self.send_html("Недействительный запрос. Обновите страницу и попробуйте снова.",403)
             return
+
+        if wpp_ip_mode.is_ip(DOMAIN) and path in {PANEL_PATH+name for name in ("/node-action","/cascade-action","/smartdns-action","/cdn-doctor-run","/cdn-doctor-repair")}:
+            self.send_json({"ok":False,"message":"Этот раздел требует свой домен."},403);return
 
         if path==PANEL_PATH+"/mtproxy-economy":
             try:
@@ -3749,7 +4093,7 @@ class Handler(BaseHTTPRequestHandler):
         if path==PANEL_PATH+"/ssh-cascade-action":
             try:
                 operation=form.get('operation','')
-                if operation not in ('inspect','provision','check','remove'):raise ValueError('Неизвестная операция SSH-моста.')
+                if operation not in ('inspect','provision','check','remove'):raise ValueError('Неизвестная операция SSH-каскада.')
                 request={key:form.get(key,'') for key in ('operation','id','host','ssh_port','listen_port','exit_ip','fingerprint','password')}
                 if form.get('middle'):request['middle']=json.loads(form['middle'])
                 result=ctl_manager_json('ssh-cascade',request)
@@ -3763,7 +4107,7 @@ class Handler(BaseHTTPRequestHandler):
         if path==PANEL_PATH+"/cascade-action":
             try:
                 operation=form.get("operation","")
-                if operation not in ("save","check"): raise ValueError("Неизвестная операция моста.")
+                if operation not in ("save","check"): raise ValueError("Неизвестная операция каскада.")
                 request={"id":form.get("id",""),"name":form.get("name",""),"cascade":json.loads(form.get("cascade","{}"))}
                 self.send_json(ctl_manager_json("cascade-"+operation,request))
             except ValueError as exc: self.send_json({"ok":False,"message":str(exc)},400)
@@ -3776,15 +4120,14 @@ class Handler(BaseHTTPRequestHandler):
             previous_registry=None
             async_request=self.headers.get("X-WPP-Async","")=="1"
             result_enabled=None
-            bridge_result=None
-            bridge_committed=False
-            runtime_attempted=False
             try:
                 operation=form.get("operation","")
                 if operation=="save":
                     previous_registry=connection_store.load(CONNECTIONS_FILE)
                     protocol=form.get("protocol","")
                     connection_id=form.get("id","").strip()
+                    if wpp_ip_mode.is_ip(DOMAIN) and protocol=="naive":
+                        raise connection_store.ConnectionError("NaiveProxy требует свой домен.")
                     existing=connection_store.get(previous_registry,connection_id) if connection_id else None
                     existing_config=dict(existing.get("config",{})) if isinstance(existing,dict) and isinstance(existing.get("config"),dict) else {}
                     existing_advanced=dict(existing.get("advanced",{})) if isinstance(existing,dict) and isinstance(existing.get("advanced"),dict) else {}
@@ -3814,20 +4157,12 @@ class Handler(BaseHTTPRequestHandler):
                         if form.get("xray_json","").strip() and json.loads(form["xray_json"])!=current:
                             raise connection_store.ConnectionError("Измените маршрут и сохраните подключение, затем откройте карандаш заново для редактирования JSON нового маршрута.")
                         raw["advanced"]={"client":existing_advanced.get("client",{})}
-                    ssh_request=ssh_store.inline_request(form,raw) if form.get('ssh_inline')=='1' else None
                     saved_connection=connection_store.upsert(CONNECTIONS_FILE,raw)
                     if protocol in ("awg20","awg31"):
                         connection_store.claim_awg_port(CONNECTIONS_FILE,saved_connection["id"],users())
                     elif protocol in ("naive","mieru"):
                         connection_store.claim_external_port(CONNECTIONS_FILE,saved_connection["id"])
-                    runtime_attempted=True
                     ctl_manager_json("connections-refresh",{})
-                    if ssh_request is not None:
-                        bridge_result=ctl_manager_json('ssh-cascade',{**ssh_request,'id':saved_connection['id']})
-                        if not bridge_result.get('ok'):
-                            bridge_committed=bool(bridge_result.get('pending_commit'))
-                            raise ValueError(bridge_result.get('message') or 'Не удалось настроить RU-сервер. Проверьте IP и пароль root.')
-                        bridge_committed=True
                 elif operation=="clone": connection_store.clone(CONNECTIONS_FILE,form.get("id",""),users())
                 elif operation=="toggle":
                     previous_registry=connection_store.load(CONNECTIONS_FILE)
@@ -3851,19 +4186,17 @@ class Handler(BaseHTTPRequestHandler):
                     routing_store.delete_profile(ROUTING_FILE,deleted_id)
                 else: raise connection_store.ConnectionError("Неизвестная операция с подключением.")
                 if async_request:
-                    self.send_json({"ok":True,"operation":operation,"enabled":result_enabled,"bridge":bridge_result})
+                    self.send_json({"ok":True,"operation":operation,"enabled":result_enabled})
                 else:
                     self.redirect("/connections")
             except (connection_store.ConnectionError,ValueError) as exc:
-                if previous_registry is not None and not bridge_committed:
-                    try:
-                        connection_store.save(CONNECTIONS_FILE,previous_registry)
-                        if runtime_attempted:ctl_manager_json('connections-refresh',{})
+                if previous_registry is not None:
+                    try: connection_store.save(CONNECTIONS_FILE,previous_registry)
                     except Exception: pass
                 if async_request: self.send_json({"ok":False,"message":str(exc)},400)
                 else: self.send_html(esc(str(exc)),400)
             except Exception as exc:
-                if previous_registry is not None and not bridge_committed:
+                if previous_registry is not None:
                     try:
                         connection_store.save(CONNECTIONS_FILE,previous_registry)
                         ctl_manager_json("connections-refresh",{})
@@ -3917,6 +4250,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 operation=form.get("operation","")
                 if operation=="add":
+                    if any(access_store.has_policy(s) for s in subscription_registry()):
+                        raise node_api.NodeError('Сначала уберите ограничения срока/трафика у локальных подписок: общий учёт ограничений с удалёнными нодами пока не поддерживается.')
                     bundled=node_api.parse_connection_token(form.get("connection_token",""))
                     candidate=bundled["url"]
                     if urlparse(candidate).hostname==DOMAIN:
@@ -3926,7 +4261,7 @@ class Handler(BaseHTTPRequestHandler):
                     nodes=node_api.load_nodes(NODES_FILE); uid=form.get("id","")
                     registry=connection_store.load(CONNECTIONS_FILE)
                     if any(uid in cascade_store.clean_plan(item.get("config",{}).get("cascade"))["nodes"] for item in registry["connections"]):
-                        raise node_api.NodeError("Эта нода используется в мосте. Сначала измените цепочку подключения.")
+                        raise node_api.NodeError("Эта нода используется в каскаде. Сначала измените цепочку подключения.")
                     selected=next((n for n in nodes if n.get("id")==uid),None)
                     if selected is None: raise node_api.NodeError("Нода не найдена.")
                     # Revoke remotely before forgetting the only credential that
@@ -3935,6 +4270,8 @@ class Handler(BaseHTTPRequestHandler):
                     node_api.save_nodes(NODES_FILE,[n for n in nodes if n.get("id")!=uid])
                 elif operation=="location":
                     node_api.save_location(LOCATION_FILE,form)
+                elif operation=="rename":
+                    node_api.rename_node(NODES_FILE,form.get("id",""),form.get("alias",""))
                 else: raise node_api.NodeError("Неизвестная операция с нодой.")
                 self.redirect("/nodes")
             except node_api.NodeError as exc:
@@ -3943,6 +4280,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path==PANEL_PATH+"/create-account":
             async_create=self.headers.get("X-WPP-Async","")=="1"
+            created_id=""
             def create_error(message,status=400):
                 if async_create: self.send_json({"ok":False,"message":str(message)},status)
                 else: self.send_html(esc(str(message)),status)
@@ -3951,10 +4289,22 @@ class Handler(BaseHTTPRequestHandler):
             if not name or len(name)>80 or any(ord(c)<32 for c in name):
                 create_error("Укажите имя длиной от 1 до 80 символов."); return
             if kind=="subscription":
-                try: connection_specs=selected_connection_specs(form)
-                except connection_store.ConnectionError as exc: create_error(str(exc)); return
+                try:
+                    sources=external_subs.form_request(form,DOMAIN)
+                    connection_specs=selected_connection_specs(form,external_subs.configured(sources))
+                except (connection_store.ConnectionError,external_subs.ExternalError) as exc:
+                    create_error(str(exc)); return
+                try:
+                    draft=json.loads(form.get("initial_credentials","{}"))
+                    if not isinstance(draft,dict) or not isinstance(draft.get("keys",{}),dict):
+                        raise ValueError()
+                except ValueError:
+                    create_error("Некорректные учётные данные."); return
                 result=ctl_subscription({"operation":"create","name":name,"max_devices":form.get("max_devices","0"),
-                                         "connections":connection_specs})
+                                         "connections":connection_specs,
+                                         "initial_token":draft.get("token",""),"initial_keys":draft.get("keys",{}),
+                                         "custom_id":form.get("custom_id",""),
+                                         **sources,**access_store.form_request(form)})
                 if not result.get("ok"):
                     create_error(result.get("message","Ошибка создания подписки"),int(result.get("status",400))); return
             elif kind in ("web","mtproto","vless","hysteria","awg20","awg31","naive","mieru"):
@@ -3975,6 +4325,7 @@ class Handler(BaseHTTPRequestHandler):
                         common={**connection_store.request_for_connection(selected),"name":name,
                             "devices":form.get("direct_devices","1"),"traffic_limit_gb":form.get("traffic_limit_gb","0")}
                         kind=common["protocol"]
+                    common.update(access_store.form_request(form))
                     if kind=="mtproto":
                         if not connection_id: common.update({"port":form.get("mtproto_port","")})
                         ctl_manager_json("add-json",common)
@@ -3988,7 +4339,7 @@ class Handler(BaseHTTPRequestHandler):
                             "vless_cdn_fingerprint":form.get("vless_cdn_fingerprint","chrome")}
                         cdn.profile_from_request(request)
                         ctl_manager_json("add-json",request)
-                    else: ctl_manager_json("add-json",common)
+                    else: created_id=ctl_manager_json("add-json",common).get("id","")
                 except ValueError as exc:
                     create_error(str(exc)); return
                 except extra_protocols.ServiceError as exc:
@@ -3998,7 +4349,7 @@ class Handler(BaseHTTPRequestHandler):
                     create_error("Не удалось создать подключение. Проверьте службы через SSH и повторите попытку.",503); return
             else:
                 create_error("Неизвестный тип доступа"); return
-            if async_create: self.send_json({"ok":True})
+            if async_create: self.send_json({"ok":True,"id":created_id})
             else: self.redirect("/users")
             return
 
@@ -4024,14 +4375,14 @@ class Handler(BaseHTTPRequestHandler):
                     created=openflux.create_profile(
                         form.get("name",""), form.get("url",""), form.get("platform",""),
                         form.get("transport","yandex"), form.get("max_server_token",""),
-                        form.get("max_client_token",""), form.get("max_uid","")
+                        form.get("max_client_token",""), form.get("max_uid",""),access_policy=access_store.form_request(form)
                     )
                 elif operation=="update":
                     openflux.profile_update(
                         form.get("id",""), form.get("name",""), form.get("url",""),
                         form.get("platform",""), form.get("transport","yandex"),
                         form.get("max_server_token",""), form.get("max_client_token",""),
-                        form.get("max_uid","")
+                        form.get("max_uid",""),access_policy=access_store.form_request(form)
                     )
                 elif operation=="enable": openflux.profile_set_enabled(form.get("id",""),True)
                 elif operation=="disable": openflux.profile_set_enabled(form.get("id",""),False)
@@ -4042,7 +4393,7 @@ class Handler(BaseHTTPRequestHandler):
                     warning=(created.get("startup_warning","") if operation=="create" else "")
                     self.send_json({"ok":True,"warning":warning})
                 else: self.redirect("/users")
-            except openflux.OpenFluxError as exc:
+            except (openflux.OpenFluxError,access_store.AccessError) as exc:
                 if async_action: self.send_json({"ok":False,"message":str(exc)},400)
                 else: self.send_html("Ошибка OpenFlux: "+esc(str(exc)),400)
             except Exception as exc:
@@ -4060,13 +4411,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({'message':'У основного подключения можно изменить только секрет.'},400); return
             if operation=='state' and form.get('enabled') not in ('0','1'):
                 self.send_json({'message':'Некорректное состояние доступа.'},400); return
-            if kind not in ('subscription','direct') or operation not in ('state','rename','secret','key-count'):
+            web_key_ops=('revoke-web-key','rename-web-key','add-web-key')
+            if kind not in ('subscription','direct') or operation not in ('state','rename','secret','update','key-count',*web_key_ops):
                 self.send_json({'message':'Недопустимая операция.'},400); return
             if operation=='key-count' and kind!='direct':
                 self.send_json({'message':'Настройка количества ключей доступна для отдельного клиента.'},400); return
+            if operation in web_key_ops and (kind!='direct' or
+                    (operation!='add-web-key' and not re.fullmatch(r'[0-9a-f]{64}',form.get('key_id','')))):
+                self.send_json({'message':'Отдельный ключ WEB Proxy не найден.'},400); return
             if operation=='secret' and (kind!='direct' or not re.fullmatch(r'(?:dd)?[0-9A-Fa-f]{32}',form.get('secret','').strip())):
                 self.send_json({'message':'Секрет должен содержать 32 символа 0–9, a–f; префикс dd допускается.'},400); return
-            if operation=='rename' and (not form.get('name','').strip() or len(form['name'].strip())>80 or any(ord(c)<32 for c in form['name'])):
+            if operation in ('rename','update') and (not form.get('name','').strip() or len(form['name'].strip())>80 or any(ord(c)<32 for c in form['name'])):
                 self.send_json({'message':'Имя должно содержать от 1 до 80 символов без управляющих знаков.'},400); return
             try:
                 if kind=='subscription':
@@ -4074,6 +4429,7 @@ class Handler(BaseHTTPRequestHandler):
                     request={'id':uid,'operation':'set-enabled' if operation=='state' else 'update'}
                     if operation=='state': request['enabled']=form['enabled']=='1'
                     else: request['name']=form.get('name','')
+                    if operation=='update':request.update(access_store.form_request(form))
                     result=ctl_subscription(request)
                     if not result.get('ok'):
                         self.send_json({'message':result.get('message','Изменение не применено.')},int(result.get('status',400))); return
@@ -4081,10 +4437,14 @@ class Handler(BaseHTTPRequestHandler):
                         purge_remote_profiles_async(previous)
                 else:
                     if operation=='state': ctl('set-user',uid,form['enabled'])
+                    elif operation=='update': ctl_manager_json('update-user',{'id':uid,'name':form.get('name',''),**access_store.form_request(form)})
                     elif operation=='rename': ctl('rename-user',uid,form.get('name',''))
                     elif operation=='key-count':
                         ctl_manager_json('direct-key-count',{'id':uid,'count':form.get('count'),
                                                             'current_count':form.get('current_count')})
+                    elif operation in web_key_ops:
+                        request={key:form[key] for key in ('key_id','key_name','current_count') if key in form}
+                        ctl_manager_json(operation,{'id':uid,**request})
                     else: ctl_manager_json('set-secret',{'id':uid,'secret':form.get('secret','')})
                 self.send_json({'ok':True})
             except ValueError as exc:
@@ -4095,26 +4455,34 @@ class Handler(BaseHTTPRequestHandler):
 
         if path==PANEL_PATH+"/subscription-action":
             async_action=self.headers.get("X-WPP-Async","")=="1"
-            request={k:form[k] for k in ("operation","id","device_id","name","max_devices") if k in form}
-            if request.get("operation") not in ("create","update","toggle","rotate","delete","revoke","allow"):
+            request={k:form[k] for k in ("operation","id","device_id","profile_id","name","email","max_devices","custom_id") if k in form}
+            if request.get("operation") not in ("create","update","toggle","rotate","rotate-key","set-custom-id","delete","revoke","allow"):
                 self.send_html("Недопустимая операция",400); return
             if request["operation"] in ("create","update"):
+                request.update(access_store.form_request(form))
                 if request["operation"]=="create" or form.get("failover_present")=="1":
                     request["failover_enabled"]=form.get("failover_enabled","1" if request["operation"]=="create" else "0")=="1"
                 previous=next((s for s in subscription_registry() if s.get("id")==request.get("id")),None)
-                if request["operation"]=="update" and form.get("connections_present")=="1":
-                    try: request["connections"]=selected_connection_specs(form)
-                    except connection_store.ConnectionError as exc:
-                        if async_action: self.send_json({"ok":False,"message":str(exc)},400)
-                        else: self.send_html(esc(str(exc)),400)
-                        return
-                elif previous and previous.get("connections"):
-                    request["connections"]=previous["connections"]
-                else: request["protocols"]=[p for p in ("vless","hysteria") if form.get(p)=="1"]
+                try:
+                    sources=external_subs.form_request(form,DOMAIN)
+                    request.update(sources)
+                    if request["operation"]=="update" and form.get("connections_present")=="1":
+                        request["connections"]=selected_connection_specs(
+                            form,external_subs.configured(sources if sources else previous or {}))
+                        request["primary_connection"]=form.get("primary_connection","")
+                    elif previous and "connections" in previous:
+                        request["connections"]=previous["connections"]
+                    else:
+                        request["protocols"]=[p for p in ("vless","hysteria") if form.get(p)=="1"]
+                except (connection_store.ConnectionError,external_subs.ExternalError) as exc:
+                    if async_action: self.send_json({"ok":False,"message":str(exc)},400)
+                    else: self.send_html(esc(str(exc)),400)
+                    return
             previous=next((s for s in subscription_registry() if s.get("id")==request.get("id")),None)
             result=ctl_subscription(request)
             if result.get("ok"):
-                if request["operation"] in ("update","delete","rotate","toggle"):
+                if request["operation"] in ("delete","rotate","toggle") or (
+                        request["operation"]=="update" and result.get("purge_remote_profiles",True)):
                     purge_remote_profiles_async(previous)
                 elif request["operation"]=="revoke":
                     purge_remote_profiles_async(previous,request.get("device_id"))
@@ -4252,21 +4620,24 @@ class Handler(BaseHTTPRequestHandler):
 
         self.send_html("Not found",404)
 
-    def serve_subscription(self,token):
-        if not re.fullmatch(r"[a-f0-9]{64}",token):
+    def serve_subscription(self,locator):
+        parsed=public_locator(locator)
+        if parsed is None:
             self.send_data("Not found",404); return
+        token,custom=parsed
         if not allow_subscription_request(client_id(self)):
             self.send_data("Слишком много запросов. Повторите через минуту.",429,headers={"Retry-After":"60"}); return
         if not SUB_FETCH_SLOTS.acquire(blocking=False):
             self.send_data("Сервис занят. Повторите позже.",503,headers={"Retry-After":"15"}); return
         try:
             # Reject unknown URLs before spawning any privileged helper.
-            subscription=next((s for s in subscription_registry()
-                               if s.get("enabled") and secrets.compare_digest(str(s.get("token","")),token)),None)
+            subscription=active_public_subscription(subscription_registry(),token,custom)
             if subscription is None:
                 self.send_data("Not found",404); return
+            if subscription.get("expires_at") and time.time()>=int(subscription["expires_at"]):
+                self.send_data("Срок действия подписки истёк.",403);return
             if "text/html" in self.headers.get("Accept",""):
-                subscription_url="https://"+DOMAIN+SUB_PREFIX+token
+                subscription_url=subscription_public_url(DOMAIN,subscription)
                 try:
                     qr_data="data:image/png;base64,"+base64.b64encode(qr_png_bytes(subscription_url)).decode()
                 except Exception:
@@ -4274,8 +4645,9 @@ class Handler(BaseHTTPRequestHandler):
                 dashboard_profiles=users()
                 config_items=[]
                 if not int(subscription.get("max_devices",0) or 0):
-                    labels={"vless":"VLESS","hysteria":"Hysteria2"}
-                    local_name=node_api.location_prefix(node_api.load_location(LOCATION_FILE))
+                    labels={"vless":"VLESS","hysteria":"Hysteria2","web":"WEB Proxy","mtproto":"MTProto",
+                            "awg20":"AWG 2.0","awg31":"AWG 3.1","naive":"NaiveProxy","mieru":"Mieru"}
+                    local=node_api.load_location(LOCATION_FILE)
                     seen_connections=set()
                     for profile in dashboard_profiles:
                         connection_id=str(profile.get("connection_id",""))
@@ -4284,7 +4656,7 @@ class Handler(BaseHTTPRequestHandler):
                                 or protocol not in labels or not connection_id or connection_id in seen_connections):
                             continue
                         try:
-                            name=local_name+" · "+proxy_connection_name(profile,labels[protocol])
+                            name=node_api.node_connection_label(local,proxy_connection_name(profile,labels[protocol]))
                             link=proxy_link(protocol,profile["secret"],profile["backend_port"],name,profile.get("username",""))
                             config_qr="data:image/png;base64,"+base64.b64encode(qr_png_bytes(link)).decode()
                             config_items.append({"connection_id":connection_id,"link":link,"qr":config_qr})
@@ -4299,6 +4671,9 @@ class Handler(BaseHTTPRequestHandler):
                 action_url=SUB_PREFIX+token+"/device-action"
                 action_token=subscription_dashboard_token(token)
                 self.send_html(subscription_dashboard(subscription,dashboard_profiles,traffic(),subscription_url,qr_data,config_items,logo_data,action_url,action_token)); return
+            if not external_subs.configured(subscription) and subscription.get("connections") and not any(
+                    item.get("protocol") in IMPORT_PROTOCOLS for item in subscription["connections"] if isinstance(item,dict)):
+                self.send_data("В этой подписке только отдельные ключи. Откройте ссылку в браузере и перейдите в «Конфиги».",409); return
             result=ctl_subscription({"operation":"fetch","token":token,"hwid":self.headers.get("X-HWID",""),
                                      "device_name":subscription_device_name(self.headers.get("User-Agent",""))})
             if not result.get("ok"):
@@ -4306,53 +4681,76 @@ class Handler(BaseHTTPRequestHandler):
                 if result.get("code")=="hwid_required": headers["X-Hwid-Not-Supported"]="true"
                 if result.get("code")=="device_limit": headers.update({"X-Hwid-Limit":"true","X-Hwid-Max-Devices-Reached":"true"})
                 self.send_data(result.get("message","Подписка недоступна"),int(result.get("status",503)),headers=headers); return
+            subscription=active_public_subscription(subscription_registry(),token,custom)
+            if subscription is None:
+                self.send_data("Not found",404); return
             labels={"vless":"VLESS","hysteria":"Hysteria2"}
-            local_name=node_api.location_prefix(node_api.load_location(LOCATION_FILE))
-            lines=[proxy_link(u["protocol"],u["secret"],u["backend_port"],local_name+" · "+proxy_connection_name(u,labels[u["protocol"]]),u.get("username","")) for u in result["users"]]
-            if result["users"]:
-                first=result["users"][0]
+            local=node_api.load_location(LOCATION_FILE)
+            import_users=[u for u in result["users"] if u.get("protocol") in IMPORT_PROTOCOLS]
+            lines=[proxy_link(u["protocol"],u["secret"],u["backend_port"],
+                node_api.node_connection_label(local,proxy_connection_name(u,labels[u["protocol"]])),u.get("username",""))
+                for u in import_users]
+            if import_users:
+                first=import_users[0]
                 remote_id=federation_id(first.get("subscription_id",""),first.get("device_id",""))
-                wanted=[u["protocol"] for u in result["users"] if u["protocol"] in ("vless","hysteria")]
-                for node in node_api.load_nodes(NODES_FILE):
+                wanted=[u["protocol"] for u in import_users]
+                for node in ([] if access_store.has_policy(subscription) else node_api.load_nodes(NODES_FILE)):
                     if not node.get("enabled",True): continue
                     try:
                         remote=node_api.sync_profile(node,remote_id,node_api.location_prefix(node),wanted)
-                        lines.extend(p["link"] for p in remote.get("profiles",[]) if isinstance(p,dict) and isinstance(p.get("link"),str))
+                        lines.extend(node_api.relabel_node_link(node,p["link"],p.get("protocol")) for p in remote.get("profiles",[])
+                                     if isinstance(p,dict) and isinstance(p.get("link"),str))
                     except node_api.NodeError as exc:
                         print("node subscription sync failed:",node.get("url"),str(exc),file=sys.stderr,flush=True)
             state=traffic()
             up=sum(int(state.get(u["id"],{}).get("up",0)) for u in result["users"])
             down=sum(int(state.get(u["id"],{}).get("down",0)) for u in result["users"])
+            policy=result.get('access_policy',{})
+            account_ids=access_store.subscription_ids({'users':users()},subscription)
+            period=access_store.period_totals(policy,access_store.totals(account_ids,state))
+            up=period['up'];down=period['down'];quota=int(policy.get('traffic_limit_bytes',0));expiry=int(policy.get('expires_at',0))
             headers={"profile-title":"base64:"+base64.b64encode(result["name"].encode()).decode(),"profile-update-interval":"6",
-                     "profile-web-page-url":"https://"+DOMAIN+SUB_PREFIX+token,
-                     "subscription-userinfo":f"upload={up}; download={down}; total=0; expire=0"}
+                     "profile-web-page-url":subscription_public_url(DOMAIN,subscription),
+                     "subscription-userinfo":f"upload={up}; download={down}; total={quota}; expire={expiry}"}
             if result["limited"]: headers.update({"X-Hwid-Active":"true","subscription-always-hwid-enable":"true"})
             try: routing_profiles=routing_store.load(ROUTING_FILE).get("profiles",{})
             except routing_store.RoutingError: routing_profiles={}
-            for user in result["users"]:
+            for user in import_users:
                 user["connection_name"]=proxy_connection_name(user,labels[user["protocol"]])
-            local_routing=[routing_profiles.get(str(user.get("connection_id",""))) for user in result["users"]]
+            local_routing=[routing_profiles.get(str(user.get("connection_id",""))) for user in import_users]
             local_routing=[item if isinstance(item,dict) and item.get("enabled",True) else None for item in local_routing]
             selected_routing=[item for item in local_routing if item is not None]
             subscription_agent=self.headers.get("User-Agent","").lower()
             happ="happ" in subscription_agent
             hiddify="hiddify" in subscription_agent
             requested_format=parse_qs(urlparse(self.path).query).get("format",[""])[0].lower()
-            local_count=len(result["users"])
-            merged_remote=routing_store.merge_profiles(selected_routing)
-            routing_entries=list(zip(lines[:local_count],local_routing))
-            routing_entries.extend((line,merged_remote) for line in lines[local_count:])
-            xray_configs=routing_store.subscription_xray_configs_by_link(routing_entries,result["name"])
+            has_external=external_subs.configured(subscription)
             failover=bool(subscription.get("failover_enabled",True)) and len(lines)>1
-            if failover:
-                try:
-                    auto_config=routing_store.failover_xray_config(lines,merged_remote,result["name"]+" · Автовыбор")
-                    xray_configs.insert(0,auto_config)
-                except routing_store.RoutingError: pass
-            if requested_format in ("xray","xray-json","json") or (happ and (selected_routing or failover)):
+            explicit_json=requested_format in ("xray","xray-json","json")
+            if explicit_json or (requested_format!="links" and not has_external and happ and (selected_routing or failover)):
+                local_count=len(import_users)
+                merged_remote=routing_store.merge_profiles(selected_routing)
+                routing_entries=list(zip(lines[:local_count],local_routing))
+                routing_entries.extend((line,merged_remote) for line in lines[local_count:])
+                xray_configs=routing_store.subscription_xray_configs_by_link(routing_entries)
+                if failover:
+                    try:
+                        auto_config=routing_store.failover_xray_config(lines,merged_remote,result["name"]+" · Автовыбор")
+                        xray_configs.insert(0,auto_config)
+                    except routing_store.RoutingError: pass
                 if not xray_configs:
                     self.send_data("В подписке нет VLESS или Hysteria2 для Xray-маршрутизации.",409,headers=headers); return
                 self.send_data(json.dumps(xray_configs,ensure_ascii=False,separators=(",",":")),mime="application/json; charset=utf-8",headers=headers); return
+            if has_external:
+                imported=external_subs.combined_links(subscription,DOMAIN)
+                latest=active_public_subscription(subscription_registry(),token,custom)
+                if latest is None:
+                    self.send_data("Not found",404); return
+                if all(latest.get(key)==subscription.get(key) for key in ("external_links","external_feeds")):
+                    lines=list(dict.fromkeys([*lines,*imported]))
+                if not lines:
+                    self.send_data("Внешние подписки пока недоступны. Обновите подписку позже.",503,
+                                   headers={**headers,"Retry-After":"45"}); return
             if hiddify:
                 compatible_lines=routing_store.hiddify_compatible_links(lines)
                 if not compatible_lines:
@@ -4447,7 +4845,7 @@ PY
 fi
 
 python3 -m py_compile "$APP_FILE"
-python3 -m py_compile "$APP_DIR/wpp_subscriptions.py" "$APP_DIR/wpp_subscription_dashboard.py" "$APP_DIR/wpp_panel_extras.py" "$APP_DIR/wpp_ui.py" "$APP_DIR/wpp_metrics.py" "$APP_DIR/wpp_update.py" "$APP_DIR/wpp_update_data.py" "$APP_DIR/wpp_nodes.py" "$APP_DIR/wpp_openflux.py" "$APP_DIR/wpp_awg.py" "$APP_DIR/wpp_extra_protocols.py" "$APP_DIR/wpp_firewall.py" "$APP_DIR/wpp_components.py" "$APP_DIR/wpp_cdn.py" "$APP_DIR/wpp_cdn_doctor.py" "$APP_DIR/wpp_connections.py" "$APP_DIR/wpp_backup.py" "$APP_DIR/wpp_routing.py" "$APP_DIR/wpp_cascade.py" "$APP_DIR/wpp_cascade_ui.py" "$APP_DIR/wpp_ssh_cascade.py" "$APP_DIR/wpp_ssh_cascade_ui.py" "$APP_DIR/wpp_ssh_relay_agent.py" "$APP_DIR/wpp_cascade_ops.py" "$APP_DIR/wpp_cascade_ops_ui.py"
+python3 -m py_compile "$APP_DIR/wpp_subscriptions.py" "$APP_DIR/wpp_external_subscriptions.py" "$APP_DIR/wpp_subscription_dashboard.py" "$APP_DIR/wpp_panel_extras.py" "$APP_DIR/wpp_ui.py" "$APP_DIR/wpp_metrics.py" "$APP_DIR/wpp_update.py" "$APP_DIR/wpp_nodes.py" "$APP_DIR/wpp_openflux.py" "$APP_DIR/wpp_awg.py" "$APP_DIR/wpp_awg_bridge.py" "$APP_DIR/wpp_ip_mode.py" "$APP_DIR/wpp_domain_web.py" "$APP_DIR/wpp_extra_protocols.py" "$APP_DIR/wpp_firewall.py" "$APP_DIR/wpp_components.py" "$APP_DIR/wpp_cdn.py" "$APP_DIR/wpp_cdn_doctor.py" "$APP_DIR/wpp_connections.py" "$APP_DIR/wpp_backup.py" "$APP_DIR/wpp_routing.py" "$APP_DIR/wpp_cascade.py" "$APP_DIR/wpp_cascade_ui.py" "$APP_DIR/wpp_ssh_cascade.py" "$APP_DIR/wpp_ssh_cascade_ui.py" "$APP_DIR/wpp_ssh_relay_agent.py" "$APP_DIR/wpp_cascade_ops.py" "$APP_DIR/wpp_cascade_ops_ui.py" "$APP_DIR/wpp_access.py" "$APP_DIR/wpp_update_data.py"
 
 
 # ---- Finish installation: service, Caddy route, permissions, start ----
@@ -4487,7 +4885,7 @@ fi
 echo "[4/6] Creating systemd service..."
 cat > "$SERVICE_FILE" <<EOF
 [Unit]
-Description=WEB PANEL PROXY V 2.9.1
+Description=WEB PANEL PROXY V 3.0.0
 After=network-online.target caddy.service tproxy-server.service mtproxy.service web-proxy-panel-firewall.service
 Wants=network-online.target
 Requires=web-proxy-panel-firewall.service
@@ -4512,11 +4910,6 @@ EOF
 chmod 0644 "$SERVICE_FILE"
 
 echo "[4.2/6] Installing WPP console menu..."
-# Keep the version controller outside the release-owned application directory.
-install -d -o root -g root -m 0700 /usr/local/lib/web-panel-proxy-updater
-for controller_file in update.sh wpp_update_data.py wpp_update.py wpp_metrics.py uninstall-web-proxy.sh; do
-    install -o root -g root -m 0600 "$BASE/$controller_file" "/usr/local/lib/web-panel-proxy-updater/$controller_file"
-done
 install -o root -g root -m 0755 "$BASE/update.sh" /usr/local/sbin/web-panel-proxy-update
 cat > /etc/systemd/system/web-panel-proxy-web-update.service <<'UNIT'
 [Unit]
@@ -4656,7 +5049,7 @@ unlock_changes(){ flock -u 9 2>/dev/null || true; exec 9>&-; }
 
 show_info(){
     local d p version
-    d="$(domain)"; p="$(panel_path)"; version="$(cat /etc/web-proxy-panel/version 2>/dev/null || echo '2.9.1')"
+    d="$(domain)"; p="$(panel_path)"; version="$(cat /etc/web-proxy-panel/version 2>/dev/null || echo '3.0.0')"
     echo
     echo "============================================================"
     echo "                 WEB PANEL PROXY"
@@ -4840,8 +5233,6 @@ test -s "$CADDYFILE" || die "Caddyfile is missing."
 
 python3 - "$CADDYFILE" "$PANEL_PATH" "$DOMAIN" "$ACME_EMAIL" "$XRAY_PATH" <<'PY'
 import re, sys
-sys.path.insert(0, "/opt/tproxy-panel")
-import wpp_cdn_doctor
 from pathlib import Path
 p, path, domain, email, xray_path = sys.argv[1:]
 s = Path(p).read_text(encoding="utf-8")
@@ -4876,11 +5267,7 @@ s = s.replace("{$ACME_EMAIL}", email)
 # The CDN doctor probe is a managed route.  Remove every older copy before
 # adding the canonical block below so updates remain idempotent.
 s = re.sub(
-    r'(?ms)^[ \t]*# WPP HTTPS HEADERS BEGIN\n.*?^[ \t]*# WPP HTTPS HEADERS END\n?',
-    '', s,
-)
-s = re.sub(
-    r'(?ms)^[ \t]*@web_panel_cdn_probe[ \t]+path[ \t]+[^\r\n]+\n'
+    r'(?ms)^[ \t]*@web_panel_cdn_probe[ \t]+path[ \t]+/__wpp_cdn_probe[ \t]*\n'
     r'[ \t]*handle[ \t]+@web_panel_cdn_probe[ \t]*\{[ \t]*\n'
     r'.*?^[ \t]*\}[ \t]*\n?',
     '',
@@ -4944,8 +5331,91 @@ route = (
     "    handle /wpp-direct/* {\n"
     "        reverse_proxy 127.0.0.1:8090\n"
     "    }\n\n"
-    + wpp_cdn_doctor._managed_routes(xray_path)
-    + "    handle " + path + "/* {\n"
+    "    @web_panel_cdn_probe path /__wpp_cdn_probe\n"
+    "    handle @web_panel_cdn_probe {\n"
+    "        header X-WPP-CDN-Probe \"ok\"\n"
+    "        header Cache-Control \"no-store, no-cache, must-revalidate\"\n"
+    "        header CDN-Cache-Control \"no-store\"\n"
+    "        header Pragma \"no-cache\"\n"
+    "        respond `{\"ok\":true,\"service\":\"wpp-cdn-doctor\"}` 200\n"
+    "    }\n\n"
+    "    # WPP XRAY ROUTES BEGIN\n"
+    "    @web_panel_vless_direct path " + direct_path + " " + direct_path + "/*\n"
+    "    handle @web_panel_vless_direct {\n"
+    "        reverse_proxy 127.0.0.1:10000 {\n"
+    "            transport http {\n"
+    "                versions h2c\n"
+    "            }\n"
+    "            flush_interval -1\n"
+    "        }\n"
+    "    }\n\n"
+    "    @web_panel_vless_cdn path " + cdn_path + " " + cdn_path + "/*\n"
+    "    handle @web_panel_vless_cdn {\n"
+    "        header Cache-Control \"no-store, no-cache\"\n"
+    "        header CDN-Cache-Control \"no-store\"\n"
+    "        header X-Accel-Buffering \"no\"\n"
+    "        reverse_proxy 127.0.0.1:10001 {\n"
+    "            transport http {\n"
+    "                versions h2c\n"
+    "            }\n"
+    "            flush_interval -1\n"
+    "        }\n"
+    "    }\n"
+    "\n"
+    "    @web_panel_vless_beget path " + beget_path + " " + beget_path + "/*\n"
+    "    handle @web_panel_vless_beget {\n"
+    "        header Cache-Control \"no-store, no-cache\"\n"
+    "        header CDN-Cache-Control \"no-store\"\n"
+    "        header X-Accel-Buffering \"no\"\n"
+    "        reverse_proxy 127.0.0.1:10002 {\n"
+    "            transport http {\n"
+    "                versions h2c\n"
+    "            }\n"
+    "            flush_interval -1\n"
+    "        }\n"
+    "    }\n"
+    "\n"
+    "    @web_panel_vless_vk path " + vk_path + " " + vk_path + "/*\n"
+    "    handle @web_panel_vless_vk {\n"
+    "        header Cache-Control \"no-store, no-cache\"\n"
+    "        header CDN-Cache-Control \"no-store\"\n"
+    "        header X-Accel-Buffering \"no\"\n"
+    "        reverse_proxy 127.0.0.1:10004 {\n"
+    "            transport http {\n"
+    "                versions h2c\n"
+    "            }\n"
+    "            flush_interval -1\n"
+    "        }\n"
+    "    }\n"
+    "\n"
+    "    @web_panel_vless_selectel path " + selectel_path + " " + selectel_path + "/*\n"
+    "    handle @web_panel_vless_selectel {\n"
+    "        header Cache-Control \"no-store, no-cache\"\n"
+    "        header CDN-Cache-Control \"no-store\"\n"
+    "        header X-Accel-Buffering \"no\"\n"
+    "        header Accept-Ranges \"none\"\n"
+    "        reverse_proxy 127.0.0.1:10003 {\n"
+    "            transport http {\n"
+    "                versions h2c\n"
+    "            }\n"
+    "            flush_interval -1\n"
+    "        }\n"
+    "    }\n"
+    "\n"
+    "    @web_panel_vless_timeweb path " + timeweb_path + " " + timeweb_path + "/*\n"
+    "    handle @web_panel_vless_timeweb {\n"
+    "        header Cache-Control \"no-store, no-cache\"\n"
+    "        header CDN-Cache-Control \"no-store\"\n"
+    "        header X-Accel-Buffering \"no\"\n"
+    "        reverse_proxy 127.0.0.1:10005 {\n"
+    "            transport http {\n"
+    "                versions h2c\n"
+    "            }\n"
+    "            flush_interval -1\n"
+    "        }\n"
+    "    }\n"
+    "    # WPP XRAY ROUTES END\n\n"
+    "    handle " + path + "/* {\n"
     "        reverse_proxy 127.0.0.1:8090\n"
     "    }\n\n"
 )
@@ -5004,15 +5474,21 @@ fi
 python3 - "$CADDYFILE" "$DOMAIN" <<'PY'
 import sys
 from pathlib import Path
+sys.path.insert(0,'/opt/tproxy-panel')
+from wpp_extra_protocols import render_direct_ingress, write_caddy
+path=Path(sys.argv[1])
+write_caddy(path,render_direct_ingress(path.read_text(encoding='utf-8'),sys.argv[2]))
+PY
+python3 - "$CADDYFILE" "$DOMAIN" <<'PY'
+from pathlib import Path
+import sys
 sys.path.insert(0, '/opt/tproxy-panel')
-from wpp_cdn_doctor import restore_caddyfile
-from wpp_extra_protocols import naive_ingress, reserve_hysteria_port, strip_hysteria_caddy
-
-path, domain = sys.argv[1:]
-text = Path(path).read_text(encoding="utf-8")
-updated = reserve_hysteria_port(naive_ingress(strip_hysteria_caddy(text), domain))
-if updated != text:
-    restore_caddyfile(path, updated)
+from wpp_ip_mode import atomic, cert_settings
+path=Path(sys.argv[1])
+text=path.read_text(encoding='utf-8')
+updated=cert_settings(text,sys.argv[2])
+if updated!=text:
+    atomic(path,updated.encode())
 PY
 caddy fmt --overwrite "$CADDYFILE" >/dev/null 2>&1 || true
 
@@ -5055,7 +5531,11 @@ if ! systemctl restart caddy.service; then
     die "Caddy failed to start."
 fi
 systemctl enable web-proxy-panel-firewall.service
-systemctl restart web-proxy-panel-firewall.service
+if ! systemctl restart web-proxy-panel-firewall.service; then
+    systemctl --no-pager --full status web-proxy-panel-firewall.service >&2 || true
+    journalctl -u web-proxy-panel-firewall.service -n 40 --no-pager >&2 || true
+    die "The panel firewall failed to start."
+fi
 systemctl enable web-proxy-panel-traffic.timer web-panel-proxy-metrics.timer
 systemctl enable --now web-panel-proxy-auto-update.timer
 systemctl enable --now web-panel-proxy-component-auto-update.timer
@@ -5166,14 +5646,22 @@ if ! curl -fsS --max-time 5 "http://127.0.0.1:8090${PANEL_PATH}/__health" >/dev/
     exit 1
 fi
 
-if ! curl -k -fsS --max-time 10 "https://${DOMAIN}${PANEL_PATH}/__health" >/dev/null; then
-    echo "ERROR: Caddy panel route returned an error."
+# Check the local HTTPS route with the real hostname for HTTP and TLS SNI.
+# Public DNS availability is independent of this installation check.
+if ! caddy_health="$(curl -q --noproxy '*' -kfsS --max-time 10 \
+    --resolve "${DOMAIN}:443:127.0.0.1" "https://${DOMAIN}${PANEL_PATH}/__health")" ||
+    [[ "$caddy_health" != OK ]]; then
+    echo "ERROR: Local Caddy panel route did not return the panel health response."
     echo "--- Caddy route ---"
     grep -n -A4 -B2 "${PANEL_PATH}" "$CADDYFILE" || true
     echo "--- panel service ---"
     systemctl --no-pager --full status tproxy-panel.service || true
     journalctl -u tproxy-panel.service --since "10 minutes ago" -n 50 --no-pager || true
     exit 1
+fi
+
+if ! timeout 5s getent ahosts "$DOMAIN" >/dev/null 2>&1; then
+    printf 'WARNING: Local Caddy route passed, but this VPS could not resolve %s. Check public DNS and the VPS resolver.\n' "$DOMAIN" >&2
 fi
 
 systemctl enable --now web-panel-proxy-cascade-monitor.timer
@@ -5212,9 +5700,9 @@ fi
 echo
 echo "============================================================"
 if [[ "$UPDATING" == "1" ]]; then
-echo "          WEB PANEL PROXY V 2.9.1 UPDATED"
+echo "          WEB PANEL PROXY V 3.0.0 UPDATED"
 else
-echo "         WEB PANEL PROXY V 2.9.1 IS READY"
+echo "         WEB PANEL PROXY V 3.0.0 IS READY"
 fi
 echo "============================================================"
 echo

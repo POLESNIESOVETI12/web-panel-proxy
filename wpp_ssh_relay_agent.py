@@ -1,4 +1,4 @@
-"""Headless TCP and QUIC ingress managed by a restricted SSH command."""
+"""Headless TCP, QUIC and opaque AWG UDP ingress with restricted SSH control."""
 import asyncio
 import ipaddress
 import json
@@ -30,6 +30,9 @@ def route_config(raw):
     value=dict(target_ip=str(address),listen_port=ports[0],target_port=ports[1])
     if transport=='udp':
         value['transport']='udp'
+        protocol=raw.get('udp_protocol','quic')
+        if protocol not in ('quic','awg'):raise ValueError('Invalid UDP protocol')
+        if protocol=='awg':value['udp_protocol']='awg'
     return value
 
 
@@ -71,7 +74,7 @@ class Agent:
         operation=raw.get('operation')
         if operation=='status':
             value=route_config(json.loads(config.read_text())) if config.exists() else None
-            return {'ok':True,'protocol':3,'config':value}
+            return {'ok':True,'protocol':4,'config':value}
         if operation=='health':
             value=route_config(json.loads(config.read_text())) if config.exists() else None
             active=False;reachable=False;elapsed=None
@@ -87,7 +90,7 @@ class Agent:
                         with socket.create_connection((value['target_ip'],value['target_port']),timeout=3):pass
                         reachable=True;elapsed=round((time.monotonic()-start)*1000,1)
                     except OSError:pass
-            return {'ok':True,'protocol':3,'active':active,'next_reachable':reachable,'next_ms':elapsed,'config':value}
+            return {'ok':True,'protocol':4,'active':active,'next_reachable':reachable,'next_ms':elapsed,'config':value}
         if operation=='remove':
             if unit_path.exists():self.run('systemctl','disable','--now',unit)
             for path in (unit_path,config):
@@ -212,7 +215,9 @@ class UdpSession(asyncio.DatagramProtocol):
 
 
 class UdpRelay(asyncio.DatagramProtocol):
-    def __init__(self, target, idle_seconds=UDP_IDLE_SECONDS):
+    def __init__(self, target, idle_seconds=UDP_IDLE_SECONDS, protocol='quic'):
+        if protocol not in ('quic','awg'):raise ValueError('Invalid UDP protocol')
+        self.protocol=protocol
         self.loop=asyncio.get_running_loop()
         self.target=target
         self.idle_seconds=idle_seconds
@@ -228,7 +233,7 @@ class UdpRelay(asyncio.DatagramProtocol):
         session=self.sessions.get(peer)
         if session is None:
             # QUIC clients start with a padded long-header datagram.
-            if len(data)<1200 or not data[0]&0x80 or len(self.sessions)>=UDP_MAX_SESSIONS:
+            if not data or (self.protocol=='quic' and (len(data)<1200 or not data[0]&0x80)) or len(self.sessions)>=UDP_MAX_SESSIONS:
                 return
             session=UdpSession(self,peer)
             self.sessions[peer]=session
@@ -269,7 +274,7 @@ async def serve(path):
     if config.get('transport')=='udp':
         target=(config['target_ip'],config['target_port'])
         transport,_=await asyncio.get_running_loop().create_datagram_endpoint(
-            lambda:UdpRelay(target),local_addr=('0.0.0.0',config['listen_port']))
+            lambda:UdpRelay(target,protocol=config.get('udp_protocol','quic')),local_addr=('0.0.0.0',config['listen_port']))
         try:
             await asyncio.Future()
         finally:

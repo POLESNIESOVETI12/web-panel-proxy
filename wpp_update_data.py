@@ -72,7 +72,6 @@ def legacy_capabilities(folder):
     port=re.search(r'(?m)^HYSTERIA_PORT=(\d+)\s*$',source)
     return {'protocols':protocols,'providers':{'custom'},'schema':1,'registry':False,
             'cascade':False,'ssh':False,'cdn':False,'access':False,'name_limit':80,
-            'traffic': 'enforce_traffic_limits' in functions,
             'hysteria_port':int(port[1]) if port else 8443}
 
 
@@ -101,10 +100,8 @@ def capabilities(folder):
         if isinstance(node,ast.Compare) and isinstance(node.left,ast.Call) and isinstance(node.left.func,ast.Name) and node.left.func.id=='len' and len(node.left.args)==1 and isinstance(node.left.args[0],ast.Name) and node.left.args[0].id=='name':
             for value in node.comparators:
                 if isinstance(value,ast.Constant) and isinstance(value.value,int):limit=value.value
-    manager=(folder/'install-panel.sh').read_text(encoding='utf-8')
     return {'protocols':set(values['PROTOCOLS']),'providers':set(values['PROVIDERS']),
-            'schema':int(values.get('SCHEMA',1)),'registry':True,'cdn':True,'cascade':'cascade' in strings,'ssh':'ssh_entry' in strings,'access':(folder/'wpp_access.py').exists(),'name_limit':limit,
-            'traffic': 'def enforce_traffic_limits(' in manager and 'traffic_limit_bytes' in manager}
+            'schema':int(values.get('SCHEMA',1)),'registry':True,'cdn':True,'cascade':'cascade' in strings,'ssh':'ssh_entry' in strings,'access':(folder/'wpp_access.py').exists(),'name_limit':limit}
 
 
 def collection(document,key):
@@ -167,7 +164,11 @@ def supported(row,caps,connection=False):
         plan=config.get('cascade') or {}
         if not isinstance(plan,dict):return False
         if plan.get('mode','direct')!='direct' and not caps.get('hysteria_cascade'):return False
+    if connection and row.get('protocol') in ('awg20','awg31') and config.get('ssh_entry') and not caps.get('awg_ssh'):
+        return False
     if row.get('protocol')=='vless':
+        if connection and config.get('route')=='reality':
+            if not caps.get('reality') or (config.get('ssh_entry') and not caps.get('reality_ssh')):return False
         if not caps.get('cdn',True) and (config.get('route')=='cdn' if connection else config.get('enabled')):return False
         if connection or config.get('enabled'):
             if caps['registry'] and config.get('provider','custom') not in caps['providers']:return False
@@ -182,11 +183,9 @@ def supported(row,caps,connection=False):
 
 
 def policy_supported(row,caps):
-    if caps['access']:return True
-    if row.get('expires_at') or row.get('start_on_first_use') or row.get('traffic_reset','never')!='never':
-        return False
-    quota=bool(row.get('traffic_limit_bytes') or row.get('traffic_limit_gb'))
-    return not quota or (caps.get('traffic',False) and not row.get('protocols') and not row.get('subscription_id'))
+    restricted=bool(row.get('expires_at') or row.get('start_on_first_use') or row.get('traffic_limit_bytes')
+                    or row.get('traffic_limit_gb') or row.get('traffic_reset','never')!='never')
+    return caps['access'] or not restricted
 
 
 def subscription_specs(sub,rows,users):
@@ -240,7 +239,12 @@ def prepare(folder,state,current_version,target_version):
     cascade_module=folder/'wpp_cascade.py'
     ssh_module=folder/'wpp_ssh_relay_agent.py'
     caps['hysteria_cascade']=cascade_module.is_file() and b'ENTRY_PROTOCOLS' in cascade_module.read_bytes()
+    reality_module=folder/'wpp_ip_mode.py'
+    caps['reality']=reality_module.is_file()
+    caps['reality_ssh']=caps['reality'] and b'def reality_probe_clients(' in reality_module.read_bytes()
     caps['hysteria_ssh']=ssh_module.is_file() and b'class UdpRelay(' in ssh_module.read_bytes()
+    ssh_controller=folder/'wpp_ssh_cascade.py'
+    caps['awg_ssh']=ssh_controller.is_file() and b'AWG_PROTOCOLS' in ssh_controller.read_bytes() and ssh_module.is_file() and b'udp_protocol' in ssh_module.read_bytes()
     current_key=version(current_version);target_key=version(target_version)
     documents={'registry':read(state/'connections.json',{'schema':1,'connections':[]}),
                'accounts':read(state/'users.json',{'users':[],'subscriptions':[]})}
@@ -252,10 +256,8 @@ def prepare(folder,state,current_version,target_version):
         conflicts=copy.deepcopy(saved.get('conflicts',[]))
         recovered={name:merge_document(saved['original'][name],saved['baseline'][name],documents[name],keys,conflicts)
                    for name,keys in (('registry',('connections',)),('accounts',('users','subscriptions')))}
-        # Recover by capabilities, including a return to 2.9.0 from a snapshot
-        # first created by 3.x. Filtering below keeps unsupported records private.
         saved['original']=recovered
-        documents=copy.deepcopy(recovered)
+        if target_key>=version(saved['source_version']):documents=copy.deepcopy(recovered)
     original=copy.deepcopy(documents)
     registry=documents['registry'];accounts=documents['accounts']
     rows=collection(registry,'connections')
@@ -307,11 +309,12 @@ def prepare(folder,state,current_version,target_version):
         if isinstance(sub.get('profile_ids'),list):sub['profile_ids']=[rid for rid in sub['profile_ids'] if rid in live_ids]
     suspended=len(blocked)+len(removed_subs)+unresolved_specs+len(original['accounts'].get('users',[]))-len(accounts['users'])
     changed=documents!=original
-    recovering=saved is not None
+    recovering=saved is not None and target_key>=version(saved['source_version'])
     needs_snapshot=changed or target_key<current_key
     if needs_snapshot or (saved is not None and not recovering) or conflicts:
         source_version=max((current_version,target_version) if saved is None else (saved['source_version'],current_version),key=version)
-        recovery={'schema':1,'source_version':source_version,'original':original,'baseline':copy.deepcopy(documents),'conflicts':conflicts}
+        protected=saved['original'] if saved is not None and not recovering else original
+        recovery={'schema':1,'source_version':source_version,'original':protected,'baseline':copy.deepcopy(documents),'conflicts':conflicts}
         # Write the recovery copy first. The enclosing shell transaction restores
         # all three files on any error, including a partial write or failed install.
         atomic(state/RECOVERY,recovery)
@@ -357,7 +360,7 @@ def prepare_caddy(folder,path):
         os.replace(temporary,path)
     finally:
         if os.path.exists(temporary):os.unlink(temporary)
-    print('Managed SmartDNS gateway removed for the selected release; direct HTTPS restored.')
+    print('Direct HTTPS restored for the selected release.')
     return True
 
 

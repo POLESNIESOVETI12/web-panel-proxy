@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Safe in-place updater for WEB PANEL PROXY V 2.9.1.
+# Safe in-place updater for WEB PANEL PROXY V 3.0.0.
 set -Eeuo pipefail
 umask 077
 
@@ -48,8 +48,8 @@ REQUESTED_REF="${WEB_PANEL_PROXY_REF:-}"
 RELEASE_REF="$REQUESTED_REF"
 LOCAL_SOURCE=""
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-CONTROLLER_VERSION="3.0.0-alpha49"
-CONTROLLER_REVISION=2026112001
+CONTROLLER_VERSION="3.0.0"
+CONTROLLER_REVISION=2026120403
 CONTROLLER_DIR=/usr/local/lib/web-panel-proxy-updater
 CONTROLLER_ENTRY=/usr/local/sbin/web-panel-proxy-update
 CONTROLLER_UNINSTALL=/usr/local/sbin/web-panel-proxy-uninstall
@@ -179,8 +179,8 @@ if [[ -z "$REQUESTED_REF" && $# == 0 && -s "$SCRIPT_DIR/install-panel.sh" && -s 
 fi
 if [[ "${1:-}" == "--local" || "$AUTO_LOCAL" == 1 ]]; then
     LOCAL_SOURCE="$SCRIPT_DIR"
-    RELEASE_REF="v2.9.1"
-    for file in install-panel.sh update.sh uninstall-web-proxy.sh repair-landing-pages.sh panel-logo.png THIRD-PARTY-NOTICES.md wpp_subscriptions.py wpp_subscription_dashboard.py wpp_panel_extras.py wpp_ui.py wpp_metrics.py wpp_update.py wpp_update_data.py wpp_nodes.py wpp_openflux.py wpp_awg.py wpp_extra_protocols.py wpp_firewall.py wpp_components.py wpp_cdn.py wpp_cdn_doctor.py wpp_connections.py wpp_backup.py wpp_routing.py wpp_presets.py wpp_cascade.py wpp_cascade_ui.py wpp_ssh_cascade.py wpp_ssh_cascade_ui.py wpp_ssh_relay_agent.py wpp_cascade_ops.py wpp_cascade_ops_ui.py frontend/cascade/editor.css frontend/cascade/editor.html frontend/cascade/production.js frontend/cascade/methods.css frontend/cascade/methods.html frontend/cascade/methods.js; do
+    RELEASE_REF="v3.0.0"
+    for file in install-panel.sh update.sh uninstall-web-proxy.sh repair-landing-pages.sh panel-logo.png THIRD-PARTY-NOTICES.md wpp_subscriptions.py wpp_external_subscriptions.py wpp_subscription_dashboard.py wpp_panel_extras.py wpp_ui.py wpp_metrics.py wpp_update.py wpp_nodes.py wpp_openflux.py wpp_awg.py wpp_awg_bridge.py wpp_ip_mode.py wpp_domain_web.py wpp_extra_protocols.py wpp_firewall.py wpp_components.py wpp_cdn.py wpp_cdn_doctor.py wpp_connections.py wpp_backup.py wpp_routing.py wpp_presets.py wpp_cascade.py wpp_cascade_ui.py wpp_ssh_cascade.py wpp_ssh_cascade_ui.py wpp_ssh_relay_agent.py wpp_cascade_ops.py wpp_cascade_ops_ui.py wpp_access.py wpp_update_data.py frontend/cascade/editor.css frontend/cascade/editor.html frontend/cascade/production.js frontend/cascade/methods.css frontend/cascade/methods.html frontend/cascade/methods.js; do
         [[ -s "$LOCAL_SOURCE/$file" ]] || { echo "Incomplete local archive: $file is missing." >&2; exit 1; }
     done
     [[ -s "$LOCAL_SOURCE/assets/OpenFlux-linux-amd64" || -s "$LOCAL_SOURCE/OpenFlux-linux-amd64" ]] || {
@@ -220,7 +220,7 @@ exec 9>/run/lock/web-panel-proxy.lock
 flock -n 9 || die "Another WEB PANEL PROXY install, update or removal is already running."
 
 echo "============================================================"
-echo "     WEB PANEL PROXY V 2.9.1 — SAFE UPDATE"
+echo "     WEB PANEL PROXY V 3.0.0 — SAFE UPDATE"
 echo "============================================================"
 echo "Users, administrator password, panel URL and site HTML will be retained."
 wpp_progress_start "Проверка установленной версии"
@@ -239,7 +239,12 @@ else
             break
         fi
     done
-    [[ "$MIGRATING_LEGACY" == 1 ]] || die "No supported WEB Proxy installation was found."
+    if [[ "$MIGRATING_LEGACY" != 1 ]]; then
+        if [[ -n "$LOCAL_SOURCE" && -f "$LOCAL_SOURCE/install-final.sh" ]]; then
+            die "No supported WEB Proxy installation was found. For a fresh VPS, run: bash install-final.sh"
+        fi
+        die "No supported WEB Proxy installation was found."
+    fi
     echo "First-generation WEB Proxy detected (without a control panel)."
     echo "The updater will add the panel and ask for a new administrator login and password."
 fi
@@ -292,7 +297,7 @@ chmod 0700 "$BACKUP"
 early_finish() { local code=$?; if [[ "$TRAFFIC_WAS_RUNNING" == 1 ]]; then systemctl start web-proxy-panel-traffic.timer || true; fi; if [[ "$CASCADE_WAS_RUNNING" == 1 ]]; then systemctl start web-panel-proxy-cascade-monitor.timer || true; fi; if [[ "$PANEL_WAS_RUNNING" == 1 ]]; then systemctl start tproxy-panel.service || true; fi; rm -rf -- "${BACKUP:-}"; wpp_progress_finish "$code"; }
 trap early_finish EXIT
 BACKUP_ITEMS=()
-for item in /usr/local/lib/web-panel-proxy-updater /usr/local/sbin/web-panel-proxy-update /opt/tproxy-panel /opt/web-panel-proxy /opt/MTProxy /usr/local/bin/caddy /usr/local/bin/tproxy-server /usr/local/bin/amneziawg-go /usr/local/bin/awg /usr/local/bin/awg-quick /usr/local/sbin/web-proxy-panelctl /usr/local/sbin/web-proxy-panel-user-firewall /usr/local/sbin/web-panel-proxy-sync-tls /usr/local/sbin/web-panel-proxy-awg-run /usr/local/sbin/web-panel-proxy-awg-up /usr/local/sbin/web-panel-proxy-awg-down /usr/local/sbin/web-proxy-panel-update /usr/local/sbin/web-panel-proxy-uninstall /usr/local/sbin/WPP /usr/local/sbin/wpp /etc/systemd/system/tproxy-panel.service /etc/systemd/system/tproxy-panel.service.d/go-runtime.conf /etc/systemd/system/web-panel-proxy-web-update.service.d/go-runtime.conf /etc/systemd/system/web-panel-proxy-auto-update.service.d/go-runtime.conf /etc/systemd/system/web-panel-proxy-awg@.service.d/go-runtime.conf /etc/systemd/system/web-proxy-panel-firewall.service /etc/systemd/system/web-proxy-panel-traffic.service /etc/systemd/system/web-proxy-panel-traffic.timer /etc/systemd/system/web-panel-proxy-xray.service /etc/systemd/system/web-panel-proxy-openflux.service /etc/systemd/system/web-panel-proxy-awg@.service /etc/systemd/system/web-panel-proxy-sync-tls.service /etc/systemd/system/web-panel-proxy-sync-tls.timer /etc/systemd/system/web-panel-proxy-component-update.service /etc/systemd/system/tproxy-server.service /etc/systemd/system/mtproxy.service /etc/systemd/system/caddy.service.d/tproxy.conf /etc/caddy/Caddyfile /etc/tproxy-server /etc/mtproxy /etc/mita /etc/web-panel-proxy-xray /etc/sysctl.d/90-web-panel-proxy-awg.conf /var/lib/web-panel-proxy-xray /var/lib/web-panel-proxy-components /var/lib/tproxy-panel /etc/web-proxy-panel /srv/tproxy-site; do
+for item in /usr/local/lib/web-panel-proxy-updater /usr/local/sbin/web-panel-proxy-update /usr/local/sbin/web-panel-proxy-domain /opt/tproxy-panel /opt/web-panel-proxy /opt/MTProxy /usr/local/bin/caddy /usr/local/bin/tproxy-server /usr/local/bin/amneziawg-go /usr/local/bin/awg /usr/local/bin/awg-quick /usr/local/sbin/web-proxy-panelctl /usr/local/sbin/web-proxy-panel-user-firewall /usr/local/sbin/web-panel-proxy-sync-tls /usr/local/sbin/web-panel-proxy-awg-run /usr/local/sbin/web-panel-proxy-awg-up /usr/local/sbin/web-panel-proxy-awg-down /usr/local/sbin/web-proxy-panel-update /usr/local/sbin/web-panel-proxy-uninstall /usr/local/sbin/WPP /usr/local/sbin/wpp /etc/systemd/system/tproxy-panel.service /etc/systemd/system/tproxy-panel.service.d/go-runtime.conf /etc/systemd/system/web-panel-proxy-web-update.service.d/go-runtime.conf /etc/systemd/system/web-panel-proxy-auto-update.service.d/go-runtime.conf /etc/systemd/system/web-panel-proxy-awg@.service.d/go-runtime.conf /etc/systemd/system/web-proxy-panel-firewall.service /etc/systemd/system/web-proxy-panel-traffic.service /etc/systemd/system/web-proxy-panel-traffic.timer /etc/systemd/system/web-panel-proxy-xray.service /etc/systemd/system/web-panel-proxy-openflux.service /etc/systemd/system/web-panel-proxy-awg@.service /etc/systemd/system/web-panel-proxy-sync-tls.service /etc/systemd/system/web-panel-proxy-sync-tls.timer /etc/systemd/system/web-panel-proxy-component-update.service /etc/systemd/system/tproxy-server.service /etc/systemd/system/mtproxy.service /etc/systemd/system/caddy.service.d/tproxy.conf /etc/caddy/Caddyfile /etc/tproxy-server /etc/mtproxy /etc/mita /etc/web-panel-proxy-xray /etc/sysctl.d/90-web-panel-proxy-awg.conf /var/lib/web-panel-proxy-xray /var/lib/web-panel-proxy-components /var/lib/tproxy-panel /etc/web-proxy-panel /srv/tproxy-site; do
     [[ -e "$item" ]] && BACKUP_ITEMS+=("$item")
     [[ -e "$item" ]] && cp -a --parents "$item" "$BACKUP"
 done
@@ -342,6 +347,10 @@ HAD_SMARTDNS_USER=0
 HAD_SMARTDNS_GROUP=0
 id wpp-smartdns >/dev/null 2>&1 && HAD_SMARTDNS_USER=1
 getent group wpp-smartdns >/dev/null 2>&1 && HAD_SMARTDNS_GROUP=1
+SMARTDNS_WAS_ACTIVE=0
+SMARTDNS_WAS_ENABLED=0
+systemctl is-active --quiet web-panel-proxy-smartdns.service 2>/dev/null && SMARTDNS_WAS_ACTIVE=1
+systemctl is-enabled --quiet web-panel-proxy-smartdns.service 2>/dev/null && SMARTDNS_WAS_ENABLED=1
 HAD_SMARTDNS_UNIT=0
 [[ -e /etc/systemd/system/web-panel-proxy-smartdns.service ]] && HAD_SMARTDNS_UNIT=1
 HAD_CASCADE_TIMER=0
@@ -504,7 +513,16 @@ rollback_update() {
         rm -rf -- /etc/web-proxy-panel/extra-protocols
     fi
     systemctl daemon-reload
-    [[ "$HAD_SMARTDNS_UNIT" == 1 ]] && systemctl start web-panel-proxy-smartdns.service 2>/dev/null || true
+    if [[ "$HAD_SMARTDNS_UNIT" == 1 ]]; then
+        if [[ "$SMARTDNS_WAS_ENABLED" == 1 ]]; then
+            systemctl enable web-panel-proxy-smartdns.service 2>/dev/null || true
+        else
+            systemctl disable web-panel-proxy-smartdns.service 2>/dev/null || true
+        fi
+        if [[ "$SMARTDNS_WAS_ACTIVE" == 1 ]]; then
+            systemctl start web-panel-proxy-smartdns.service 2>/dev/null || true
+        fi
+    fi
     systemctl restart mtproxy.service tproxy-server.service caddy.service tproxy-panel.service 2>/dev/null || true
     [[ -e /etc/web-proxy-panel/openflux/enabled ]] && systemctl restart web-panel-proxy-openflux.service 2>/dev/null || true
     [[ "$HAD_FIREWALL_SERVICE" == 1 ]] && systemctl restart web-proxy-panel-firewall.service 2>/dev/null || true
@@ -584,7 +602,7 @@ if [[ -n "$LOCAL_SOURCE" ]]; then
         cp -a "$LOCAL_SOURCE/$file" "$TEMP_DIR/source/$file"
     done
     install -d -m 0700 "$TEMP_DIR/source/frontend/cascade"
-    for file in install-panel.sh update.sh uninstall-web-proxy.sh repair-landing-pages.sh panel-logo.png THIRD-PARTY-NOTICES.md wpp_subscriptions.py wpp_subscription_dashboard.py wpp_panel_extras.py wpp_ui.py wpp_metrics.py wpp_update.py wpp_update_data.py wpp_nodes.py wpp_openflux.py wpp_awg.py wpp_extra_protocols.py wpp_firewall.py wpp_components.py wpp_cdn.py wpp_cdn_doctor.py wpp_connections.py wpp_backup.py wpp_routing.py wpp_presets.py wpp_cascade.py wpp_cascade_ui.py wpp_ssh_cascade.py wpp_ssh_cascade_ui.py wpp_ssh_relay_agent.py wpp_cascade_ops.py wpp_cascade_ops_ui.py frontend/cascade/editor.css frontend/cascade/editor.html frontend/cascade/production.js frontend/cascade/methods.css frontend/cascade/methods.html frontend/cascade/methods.js; do
+    for file in install-panel.sh update.sh uninstall-web-proxy.sh repair-landing-pages.sh panel-logo.png THIRD-PARTY-NOTICES.md wpp_subscriptions.py wpp_external_subscriptions.py wpp_subscription_dashboard.py wpp_panel_extras.py wpp_ui.py wpp_metrics.py wpp_update.py wpp_nodes.py wpp_openflux.py wpp_awg.py wpp_awg_bridge.py wpp_ip_mode.py wpp_domain_web.py wpp_extra_protocols.py wpp_firewall.py wpp_components.py wpp_cdn.py wpp_cdn_doctor.py wpp_connections.py wpp_backup.py wpp_routing.py wpp_presets.py wpp_cascade.py wpp_cascade_ui.py wpp_ssh_cascade.py wpp_ssh_cascade_ui.py wpp_ssh_relay_agent.py wpp_cascade_ops.py wpp_cascade_ops_ui.py wpp_access.py wpp_update_data.py frontend/cascade/editor.css frontend/cascade/editor.html frontend/cascade/production.js frontend/cascade/methods.css frontend/cascade/methods.html frontend/cascade/methods.js; do
         cp -a "$LOCAL_SOURCE/$file" "$TEMP_DIR/source/$file"
     done
     if [[ -s "$LOCAL_SOURCE/assets/OpenFlux-linux-amd64" ]]; then
@@ -607,6 +625,12 @@ else
 fetch_github_release "$TEMP_DIR/source" "$RELEASE_REF"
 fi
 [[ -f "$TEMP_DIR/source/install-panel.sh" ]] || die "Update package is incomplete."
+if [[ -f /opt/tproxy-panel/wpp_ip_mode.py ]]; then
+    CURRENT_HOST="$(sed -n 's/^Environment=TPROXY_HOSTNAME=//p' /etc/systemd/system/caddy.service.d/tproxy.conf 2>/dev/null | head -n1 || true)"
+    if python3 /opt/tproxy-panel/wpp_ip_mode.py is-ip "$CURRENT_HOST" && [[ ! -s "$TEMP_DIR/source/wpp_ip_mode.py" ]]; then
+        die "This release does not support IP-only installs. Attach a domain or choose a compatible ZIP."
+    fi
+fi
 chmod 0700 "$TEMP_DIR/source/install-panel.sh"
 wpp_progress 40 "Файлы обновления подготовлены"
 
@@ -747,6 +771,15 @@ printf '%s\n' "${RELEASE_REF#v}" > /etc/web-proxy-panel/version
 chmod 0600 /etc/web-proxy-panel/caddy-owned /etc/web-proxy-panel/version
 python3 "$TEMP_DIR/update-data.py" finalize /etc/web-proxy-panel
 UPDATE_COMMITTED=1
+# Versions up to 2.5.2 left automatic update snapshots in /root. They are not
+# user exports and are no longer needed now that the update passed all checks.
+shopt -s nullglob
+for old_snapshot in /root/web-panel-proxy-update-backup-*; do
+    resolved_snapshot="$(readlink -f -- "$old_snapshot" 2>/dev/null || true)"
+    [[ -d "$resolved_snapshot" && "$resolved_snapshot" == /root/web-panel-proxy-update-backup-* ]] || continue
+    rm -rf -- "$resolved_snapshot"
+done
+shopt -u nullglob
 wpp_progress 96 "Обновление Xray и OpenFlux"
 flock -u 9
 if [[ -n "$REQUESTED_REF" ]]; then

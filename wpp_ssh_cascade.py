@@ -1,8 +1,7 @@
 """SSH-managed RU ingress for a panel that remains on the foreign exit server.
 
-Password-based setup accepts the host key obtained in that same SSH session.
-Ongoing management pins the saved host key and uses a key restricted on the
-RU server to our isolated relay agent. Root passwords are never persisted.
+Root passwords are used only for the initial pinned SSH session. Ongoing
+management uses a key restricted on the RU server to our isolated relay agent.
 """
 import base64
 import copy
@@ -16,16 +15,20 @@ import secrets
 import socket
 
 from wpp_cascade import save
+import wpp_ip_mode
 
 
 class SSHError(ValueError):pass
+
+
+AWG_PROTOCOLS=frozenset({"awg20","awg31"})
 
 
 def supports_connection(connection):
     if not connection:
         return False
     protocol=connection.get('protocol')
-    return protocol=='hysteria' or (protocol=='vless' and connection.get('config',{}).get('route')=='direct')
+    return protocol in AWG_PROTOCOLS or protocol=='hysteria' or (protocol=='vless' and connection.get('config',{}).get('route') in ('direct','reality'))
 
 
 def public_ip(value):
@@ -43,37 +46,34 @@ def port(value, default=22):
     return result
 
 
-def inline_request(form,connection):
-    """Translate connection editor fields without persisting SSH credentials."""
-    if form.get('ssh_inline')!='1':return None
-    host=str(form.get('ssh_host','')).strip()
-    password=form.get('ssh_password','')
-    if not supports_connection(connection) or connection.get('config',{}).get('cascade',{}).get('mode','direct')!='direct':
-        if host or password:raise SSHError('RU-сервер можно добавить к Hysteria2 или прямому VLESS без моста между панелями.')
-        return None
-    if not host:
-        if password or form.get('ssh_double_hop')=='1':raise SSHError('Укажите IP первого RU-сервера.')
-        return {'operation':'remove'} if connection.get('config',{}).get('ssh_entry') else None
-    def hop(prefix):
-        value={'host':public_ip(form.get(prefix+'host')),'ssh_port':port(form.get(prefix+'port')),
-               'listen_port':port(form.get(prefix+'listen_port'),443),'password':form.get(prefix+'password','')}
-        if not isinstance(value['password'],str) or len(value['password'])>1024:raise SSHError('Некорректный пароль root RU-сервера.')
-        return value
-    request={'operation':'provision',**hop('ssh_')}
-    exit_ip=str(form.get('ssh_exit_ip','')).strip()
-    if exit_ip:request['exit_ip']=public_ip(exit_ip)
-    if form.get('ssh_double_hop')=='1':
-        request['middle']=hop('ssh_middle_')
-        if request['middle']['host']==request['host']:raise SSHError('Для второго RU-сервера укажите другой IP.')
-    if exit_ip and exit_ip in {request['host'],request.get('middle',{}).get('host')}:
-        raise SSHError('RU-сервер и зарубежный выход должны быть разными VPS.')
-    return request
-
-
 def client_entry(raw):
     if not isinstance(raw,dict) or not re.fullmatch(r'[a-f0-9]{16}',str(raw.get('server_id',''))):
-        raise SSHError('Некорректный SSH-сервер моста.')
+        raise SSHError('Некорректный SSH-сервер каскада.')
     return {'server_id':raw['server_id'],'host':public_ip(raw.get('host')),'port':port(raw.get('port'),443)}
+
+
+def awg_entry(connection,state,backend_port):
+    """Compare the exported endpoint with the saved relay and backend."""
+    raw=connection.get('config',{}).get('ssh_entry')
+    route=state['routes'].get(connection['id'])
+    if raw is None and route is None:
+        return None
+    message='Настройки профиля AWG и моста расходятся. Примените мост заново и скачайте профиль.'
+    if raw is None or route is None:
+        raise SSHError(message)
+    try:
+        hops=Controller.hops(route)
+        first=hops[0]
+        server_id=first['server_id']
+        entry=client_entry({'server_id':server_id,'host':state['servers'][server_id]['host'],
+                            'port':first['config']['listen_port']})
+        valid=all(hop['config'].get('transport')=='udp' and hop['config'].get('udp_protocol')=='awg' for hop in hops)
+        if (not valid or entry!=client_entry(raw)
+                or int(hops[-1]['config']['target_port'])!=int(backend_port)):
+            raise SSHError(message)
+    except (KeyError,IndexError,TypeError,ValueError) as error:
+        raise SSHError(message) from error
+    return entry
 
 
 def apply_client(route,connection):
@@ -87,15 +87,15 @@ def apply_client(route,connection):
 def load(path):
     try:state=json.loads(Path(path).read_text(encoding='utf-8'))
     except FileNotFoundError:return {'schema':1,'panel_id':secrets.token_hex(8),'servers':{},'routes':{}}
-    except (ValueError,OSError):raise SSHError('Не удалось прочитать настройки SSH-моста.') from None
+    except (ValueError,OSError):raise SSHError('Не удалось прочитать настройки SSH-каскада.') from None
     if not isinstance(state,dict) or state.get('schema')!=1 or not re.fullmatch(r'[a-f0-9]{16}',str(state.get('panel_id',''))) or not isinstance(state.get('servers'),dict) or not isinstance(state.get('routes'),dict):
-        raise SSHError('Настройки SSH-моста повреждены.')
+        raise SSHError('Настройки SSH-каскада повреждены.')
     return state
 
 
 def dependency():
     try:import paramiko
-    except ImportError:raise SSHError('Установите обновление с SSH-мостом: отсутствует python3-paramiko.') from None
+    except ImportError:raise SSHError('Установите обновление с SSH-каскадом: отсутствует python3-paramiko.') from None
     return paramiko
 
 
@@ -121,7 +121,7 @@ class SSH:
 
     def auth(self,pin,password=None,private_key=None):
         if not isinstance(pin,str) or not secrets.compare_digest(self.pin,pin):
-            raise SSHError('SSH-ключ RU-сервера изменился. Откройте настройку моста и введите пароль root заново.')
+            raise SSHError('SSH-ключ сервера изменился. Перепроверьте отпечаток; пароль не отправлен.')
         try:
             if private_key:self.transport.auth_publickey('root',dependency().RSAKey.from_private_key(io.StringIO(private_key)))
             else:
@@ -195,9 +195,10 @@ print('WPP_READY')
 
 
 class Controller:
-    def __init__(self,state_path,registry_path,exit_domain,exit_ip,probe,connect=SSH):
+    def __init__(self,state_path,registry_path,exit_domain,exit_ip,probe,connect=SSH,users=None):
         self.path=state_path;self.registry_path=registry_path;self.domain=exit_domain
         self.exit_ip=exit_ip;self.probe=probe;self.connect=connect
+        self.users=users or (lambda:())
 
     def commit(self,registry,state):
         import wpp_connections as store
@@ -254,29 +255,22 @@ class Controller:
         if node is None:
             match=next(((key,value) for key,value in state['servers'].items() if value.get('host')==host),None)
             if match:nid,node=match
-        password=raw.get('password')
-        if password is not None and not isinstance(password,str):
-            raise SSHError('Введите пароль root RU-сервера.')
-        has_password=bool(password)
         if node is None:
-            if len(state['servers'])>=64:raise SSHError('Достигнут лимит SSH-серверов моста.')
-            if not has_password:raise SSHError('Введите пароль root RU-сервера.')
+            if len(state['servers'])>=64:raise SSHError('Достигнут лимит SSH-серверов каскада.')
+            if not re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}',str(raw.get('fingerprint',''))):
+                raise SSHError('Сначала получите и проверьте SSH-отпечаток RU-сервера.')
             key=dependency().RSAKey.generate(3072);private=io.StringIO();key.write_private_key(private)
+            node={'host':host,'ssh_port':ssh_port,'fingerprint':str(raw['fingerprint']),'key':private.getvalue()}
             with self.connect(host,ssh_port) as session:
-                # The administrator explicitly supplied a password to set up
-                # this endpoint. Learn its key and authenticate in one session.
-                session.auth(session.pin,password=password)
+                session.auth(node['fingerprint'],password=raw.get('password'))
+                state['servers'][nid]=node;save(self.path,state)
                 bootstrap(session,state['panel_id'],key)
-                node={'host':host,'ssh_port':ssh_port,'fingerprint':session.pin,'key':private.getvalue()}
-            state['servers'][nid]=node;save(self.path,state)
-        elif has_password or node['ssh_port']!=ssh_port:
+        elif raw.get('password') or node['ssh_port']!=ssh_port:
             key=dependency().RSAKey.from_private_key(io.StringIO(node['key']))
             with self.connect(host,ssh_port) as session:
-                expected=session.pin if has_password else node['fingerprint']
-                session.auth(expected,password=password,private_key=None if has_password else node['key'])
-                if has_password:bootstrap(session,state['panel_id'],key)
-            node={**node,'ssh_port':ssh_port,'fingerprint':expected}
-            state['servers'][nid]=node;save(self.path,state)
+                session.auth(node['fingerprint'],password=raw.get('password'),private_key=None if raw.get('password') else node['key'])
+                if raw.get('password'):bootstrap(session,state['panel_id'],key)
+            node['ssh_port']=ssh_port;save(self.path,state)
         return nid,node
 
     def health(self,node,rid):
@@ -314,18 +308,35 @@ class Controller:
         if operation not in ('provision','check','remove'):raise SSHError('Неизвестная операция SSH-моста.')
         registry=store.load(self.registry_path);connection=store.get(registry,raw.get('id'))
         if not supports_connection(connection):
-            raise SSHError('Выберите Hysteria2 или прямое VLESS-подключение зарубежной панели.')
+            raise SSHError('Выберите AWG 2.0/3.1, Hysteria2 или прямое VLESS-подключение зарубежной панели.')
         if connection.get('config',{}).get('cascade',{}).get('mode','direct')!='direct':
             raise SSHError('Сначала отключите мост между панелями у этого подключения.')
+        if operation!='remove' and not connection.get('enabled',True):
+            raise SSHError('Сначала включите подключение.')
+        is_awg=connection['protocol'] in AWG_PROTOCOLS
+        ip_only=wpp_ip_mode.is_ip(self.domain)
+        reality=wpp_ip_mode.is_reality(connection)
+        if ip_only and not (is_awg or reality or connection['protocol']=='hysteria'):
+            raise SSHError('В режиме IP выберите AWG, Hysteria2 или VLESS REALITY.')
+        if is_awg and not connection.get('config',{}).get('port'):
+            connection=store.claim_awg_port(self.registry_path,connection['id'],self.users())
+            registry=store.load(self.registry_path)
+            connection=store.get(registry,connection['id'])
         state=load(self.path);cid=connection['id'];old=copy.deepcopy(state['routes'].get(cid))
         rid=hashlib.sha256(cid.encode()).hexdigest()[:24]
         if operation in ('check','remove'):
             if not old:raise SSHError('RU-вход для этого подключения ещё не настроен.')
             node=state['servers'][old['server_id']]
             if operation=='check':
+                if is_awg:
+                    entry=awg_entry(connection,state,connection['config']['port'])
                 self.rpc(node,{'operation':'status','id':rid})
                 report=self.probe(connection,node['host'],old['config']['listen_port'])
-                if not isinstance(report,dict) or not report.get('ok'):raise SSHError('Нет выхода в интернет через RU-вход.')
+                if not isinstance(report,dict) or not report.get('ok'):raise SSHError(report.get('message','Нет выхода в интернет через RU-вход.') if isinstance(report,dict) else 'Нет выхода в интернет через RU-вход.')
+                if is_awg:
+                    last=self.hops(old)[-1]['server_id']
+                    return {**report,'ok':True,'entry':entry,'target_port':connection['config']['port'],
+                            'last_hop':state['servers'][last]['host']}
                 return {**report,'ok':True}
             pending=self.detach(cid);state=load(self.path)
             connection['config'].pop('ssh_entry',None);self.commit(registry,state)
@@ -334,23 +345,30 @@ class Controller:
         if raw.get('middle'):
             if not isinstance(raw['middle'],dict):raise SSHError('Некорректный второй RU-сервер.')
             inputs.append(raw['middle'])
-        target=public_ip(raw.get('exit_ip') or self.exit_ip())
+        fixed_exit=wpp_ip_mode.load_reality()['address'] if reality else (self.domain if ip_only else '')
+        target=public_ip(raw.get('exit_ip') or fixed_exit or self.exit_ip())
+        if fixed_exit and target!=fixed_exit:
+            raise SSHError('IP выхода должен совпадать с публичным IPv4 панели.')
         addresses=[public_ip(hop.get('host')) for hop in inputs]
         if len(set(addresses+[target]))!=len(addresses)+1:raise SSHError('Каждый RU-сервер и зарубежный выход должны быть разными VPS.')
-        ports=[port(hop.get('listen_port'),443) for hop in inputs]
-        udp=connection['protocol']=='hysteria'
+        target_port=int(connection['config']['port']) if is_awg else (wpp_ip_mode.PORT if reality else 443)
+        ports=[port(hop.get('listen_port'),target_port) for hop in inputs]
+        udp=is_awg or connection['protocol']=='hysteria'
         nodes=[self.ensure_server(state,hop) for hop in inputs]
         hops=[]
         for index,((nid,node),listen) in enumerate(zip(nodes,ports)):
             config={'listen_port':listen,'target_ip':nodes[index+1][1]['host'] if index+1<len(nodes) else target,
-                    'target_port':ports[index+1] if index+1<len(nodes) else 443}
+                    'target_port':ports[index+1] if index+1<len(nodes) else target_port}
             if udp:
                 config['transport']='udp'
+                if is_awg:config['udp_protocol']='awg'
             hops.append({'server_id':nid,'config':config})
         statuses=[]
         for hop in hops:
             node=state['servers'][hop['server_id']]
             status=self.rpc(node,{'operation':'status','id':rid})
+            if is_awg and status.get('protocol',0)<4:
+                raise SSHError('На RU-сервере '+node['host']+' установлена старая служба. Введите пароль root для обновления моста AWG.')
             if udp and status.get('protocol',0)<3:
                 raise SSHError('На RU-сервере '+node['host']+' установлена старая служба. Введите пароль root этого сервера, чтобы обновить её для UDP.')
             statuses.append((node,status.get('config'),hop['config']))
@@ -362,7 +380,7 @@ class Controller:
                 self.rpc(node,{'operation':'configure','id':rid,'config':config})
             first=state['servers'][hops[0]['server_id']]
             report=self.probe(connection,first['host'],ports[0])
-            if not isinstance(report,dict) or not report.get('ok'):raise SSHError('Нет выхода в интернет через RU-вход.')
+            if not isinstance(report,dict) or not report.get('ok'):raise SSHError(report.get('message','Нет выхода в интернет через RU-вход.') if isinstance(report,dict) else 'Нет выхода в интернет через RU-вход.')
             connection['config']['ssh_entry']={'server_id':hops[0]['server_id'],'host':first['host'],'port':ports[0]}
             desired=copy.deepcopy(state)
             desired['routes'][cid]={'server_id':hops[0]['server_id'],'config':hops[0]['config'],'hops':hops,'exit_ip':target}
@@ -381,4 +399,4 @@ class Controller:
             if failed:raise SSHError('Не удалось восстановить часть RU-служб. Откройте диагностику моста.') from None
             raise
         pending=self.cleanup()>0
-        return {**report,'ok':True,'internet':True,'cleanup_pending':pending,'entry':client_entry(connection['config']['ssh_entry']),'servers':len(hops)}
+        return {**report,'ok':True,'internet':True,'cleanup_pending':pending,'entry':client_entry(connection['config']['ssh_entry']),'servers':len(hops),'target_port':target_port,'last_hop':nodes[-1][1]['host']}

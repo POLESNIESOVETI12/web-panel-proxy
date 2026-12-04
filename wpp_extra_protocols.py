@@ -149,81 +149,6 @@ def _eligible(users, connections, protocol):
     return result
 
 
-def global_end(text):
-    depth=0;quote='';comment=False;escaped=False
-    for index,char in enumerate(text):
-        if comment:
-            if char=='\n':comment=False
-            continue
-        if quote:
-            if escaped:escaped=False
-            elif char=='\\' and quote=='"':escaped=True
-            elif char==quote:quote=''
-            continue
-        if char=='#':comment=True
-        elif char in ('"','`'):quote=char
-        elif char=='{':depth+=1
-        elif char=='}':
-            depth-=1
-            if depth==0:return index+1
-    raise ValueError('Не удалось разобрать общий блок Caddy.')
-
-
-
-def reserve_hysteria_port(text):
-    """Leave the web listener on TCP and make UDP/443 available to Hysteria."""
-    if not re.match(r"\s*\{", text):
-        raise ValueError("Не найден общий блок настроек Caddy.")
-    options_end = global_end(text)
-    blocks = list(re.finditer(r"(?m)^[ \t]*servers(?:[ \t]+([^\n{]+?))?[ \t]*\{",
-                              text[:options_end]))
-    if not any(match[1] is None for match in blocks):
-        point = text.index("{") + 1
-        text = (text[:point] + "\n    # WPP HYSTERIA SERVERS BEGIN\n"
-                "    servers {\n        protocols h1 h2\n    }\n"
-                "    # WPP HYSTERIA SERVERS END" + text[point:])
-        options_end = global_end(text)
-        blocks = list(re.finditer(r"(?m)^[ \t]*servers(?:[ \t]+([^\n{]+?))?[ \t]*\{",
-                                  text[:options_end]))
-    for match in reversed(blocks):
-        address = (match[1] or "").strip()
-        if address and not address.endswith(":443"):
-            continue
-        start = match.end()
-        end = start - 1 + global_end(text[start - 1:])
-        body = text[start:end]
-        protocols = re.search(r"(?m)^([ \t]*)protocols[ \t]+([^\r\n#}]+)(?:#[^\r\n]*)?$", body)
-        if protocols:
-            values = [value for value in protocols[2].split() if value != "h3"]
-            for value in ("h1", "h2"):
-                if value not in values:
-                    values.append(value)
-            if values == protocols[2].split():
-                continue
-            indent = protocols[1]
-            old = protocols[0].strip()
-            override = (f"{indent}# WPP HYSTERIA PROTOCOLS BEGIN\n"
-                        f"{indent}# WPP HYSTERIA PREVIOUS {old}\n"
-                        f"{indent}protocols {' '.join(values)}\n"
-                        f"{indent}# WPP HYSTERIA PROTOCOLS END")
-            body = body[:protocols.start()] + override + body[protocols.end():]
-        else:
-            body = ("\n        # WPP HYSTERIA PROTOCOLS BEGIN\n        protocols h1 h2\n"
-                    "        # WPP HYSTERIA PROTOCOLS END" + body)
-        text = text[:start] + body + text[end:]
-    return text
-
-
-def strip_hysteria_caddy(text):
-    text = re.sub(r"(?ms)\n[ \t]*# WPP HYSTERIA SERVERS BEGIN\n.*?^[ \t]*# WPP HYSTERIA SERVERS END", "", text)
-    return re.sub(
-        r"(?ms)^[ \t]*# WPP HYSTERIA PROTOCOLS BEGIN\n"
-        r"(?:([ \t]*)# WPP HYSTERIA PREVIOUS ([^\n]+)\n)?"
-        r".*?^[ \t]*# WPP HYSTERIA PROTOCOLS END\n",
-        lambda match: (match[1] + match[2] + "\n") if match[2] else "",
-        text,
-    )
-
 
 def naive_ingress(text, domain):
     """Serve authenticated HTTP/2 CONNECT on the panel's HTTPS listener."""
@@ -276,7 +201,7 @@ def naive_ingress(text, domain):
 
 
 def naive_caddyfile(grouped):
-    lines = ["{", "\tadmin off", "\tauto_https off",
+    lines = ["{", "\tadmin off", "\tauto_https off", "\tgrace_period 8s",
              "\torder forward_proxy before respond"]
     if grouped:
         lines.extend([f"\tservers unix/{NAIVE_SOCKET.as_posix()} {{", "\t\tprotocols h1 h2c", "\t}"])
@@ -320,14 +245,15 @@ def _sync_naive(users, connections, domain, cert, key):
     if grouped:
         _run(NAIVE_BIN, "validate", "--config", str(NAIVE_CONFIG), "--adapter", "caddyfile")
         _run("systemctl", "enable", NAIVE_SERVICE)
-        _run("systemctl", "restart", NAIVE_SERVICE)
+        # Allow time for both systemd phases while the Caddy process drains tunnels.
+        _run("systemctl", "restart", NAIVE_SERVICE, timeout=45)
         if _run("systemctl", "is-active", "--quiet", NAIVE_SERVICE, check=False).returncode:
             raise RuntimeError("NaiveProxy service did not start")
         _wait_listeners((("tcp", _port(value["connection"])) for value in grouped.values()), "NaiveProxy")
         if not NAIVE_SOCKET.is_socket():
             raise RuntimeError("NaiveProxy service does not listen on the shared Unix socket")
     else:
-        _run("systemctl", "disable", "--now", NAIVE_SERVICE, check=False)
+        _run("systemctl", "disable", "--now", NAIVE_SERVICE, check=False, timeout=45)
 
 
 def _sync_mieru(users, connections):
@@ -516,3 +442,97 @@ def client_link(user, connection, domain, name="Proxy"):
                            "handshake-mode": "HANDSHAKE_STANDARD"}, quote_via=quote)
         return f"mierus://{username}:{password}@{host}:{port}?{query}#{quote(str(name), safe='')}"
     raise RuntimeError("Unsupported external protocol")
+
+
+def global_end(text):
+    depth=0;quote='';comment=False;escaped=False
+    for index,char in enumerate(text):
+        if comment:
+            if char=='\n':comment=False
+            continue
+        if quote:
+            if escaped:escaped=False
+            elif char=='\\' and quote=='"':escaped=True
+            elif char==quote:quote=''
+            continue
+        if char=='#':comment=True
+        elif char in ('"','`'):quote=char
+        elif char=='{':depth+=1
+        elif char=='}':
+            depth-=1
+            if depth==0:return index+1
+    raise ValueError('Не удалось разобрать общий блок Caddy.')
+
+
+
+def reserve_hysteria_port(text):
+    """Leave the web listener on TCP and make UDP/443 available to Hysteria."""
+    if not re.match(r"\s*\{", text):
+        raise ValueError("Не найден общий блок настроек Caddy.")
+    options_end = global_end(text)
+    blocks = list(re.finditer(r"(?m)^[ \t]*servers(?:[ \t]+([^\n{]+?))?[ \t]*\{",
+                              text[:options_end]))
+    if not any(match[1] is None for match in blocks):
+        point = text.index("{") + 1
+        text = (text[:point] + "\n    # WPP HYSTERIA SERVERS BEGIN\n"
+                "    servers {\n        protocols h1 h2\n    }\n"
+                "    # WPP HYSTERIA SERVERS END" + text[point:])
+        options_end = global_end(text)
+        blocks = list(re.finditer(r"(?m)^[ \t]*servers(?:[ \t]+([^\n{]+?))?[ \t]*\{",
+                                  text[:options_end]))
+    for match in reversed(blocks):
+        address = (match[1] or "").strip()
+        if address and not address.endswith(":443"):
+            continue
+        start = match.end()
+        end = start - 1 + global_end(text[start - 1:])
+        body = text[start:end]
+        protocols = re.search(r"(?m)^([ \t]*)protocols[ \t]+([^\r\n#}]+)(?:#[^\r\n]*)?$", body)
+        if protocols:
+            values = [value for value in protocols[2].split() if value != "h3"]
+            for value in ("h1", "h2"):
+                if value not in values:
+                    values.append(value)
+            if values == protocols[2].split():
+                continue
+            indent = protocols[1]
+            old = protocols[0].strip()
+            override = (f"{indent}# WPP HYSTERIA PROTOCOLS BEGIN\n"
+                        f"{indent}# WPP HYSTERIA PREVIOUS {old}\n"
+                        f"{indent}protocols {' '.join(values)}\n"
+                        f"{indent}# WPP HYSTERIA PROTOCOLS END")
+            body = body[:protocols.start()] + override + body[protocols.end():]
+        else:
+            body = ("\n        # WPP HYSTERIA PROTOCOLS BEGIN\n        protocols h1 h2\n"
+                    "        # WPP HYSTERIA PROTOCOLS END" + body)
+        text = text[:start] + body + text[end:]
+    return text
+
+
+def strip_hysteria_caddy(text):
+    text = re.sub(r"(?ms)\n[ \t]*# WPP HYSTERIA SERVERS BEGIN\n.*?^[ \t]*# WPP HYSTERIA SERVERS END", "", text)
+    return re.sub(
+        r"(?ms)^[ \t]*# WPP HYSTERIA PROTOCOLS BEGIN\n"
+        r"(?:([ \t]*)# WPP HYSTERIA PREVIOUS ([^\n]+)\n)?"
+        r".*?^[ \t]*# WPP HYSTERIA PROTOCOLS END\n",
+        lambda match: (match[1] + match[2] + "\n") if match[2] else "",
+        text,
+    )
+
+
+def render_direct_ingress(text, domain):
+    """Keep HTTPS on TCP/443 and leave UDP/443 to Hysteria2."""
+    return reserve_hysteria_port(naive_ingress(strip_hysteria_caddy(text), domain))
+
+
+def write_caddy(path,text):
+    path=Path(path);descriptor,temporary=tempfile.mkstemp(prefix='.wpp-caddy-',dir=path.parent)
+    try:
+        info=path.stat()
+        with os.fdopen(descriptor,'w',encoding='utf-8') as stream:stream.write(text);stream.flush();os.fsync(stream.fileno())
+        os.chmod(temporary,info.st_mode & 0o777)
+        if hasattr(os,'chown'):os.chown(temporary,info.st_uid,info.st_gid)
+        os.replace(temporary,path)
+    finally:
+        try:os.unlink(temporary)
+        except FileNotFoundError:pass

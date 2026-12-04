@@ -1,8 +1,8 @@
 <dialog id="cascadeMethodDialog" aria-labelledby="cascadeMethodTitle">
-  <header class="method-heading"><div><h2 id="cascadeMethodTitle">Как настроить мост</h2><p data-method-connection></p></div><button type="button" data-method-close aria-label="Закрыть выбор способа">×</button></header>
+  <header class="method-heading"><div><h2 id="cascadeMethodTitle">Как настроить каскад</h2><p data-method-connection></p></div><button type="button" data-method-close aria-label="Закрыть выбор способа">×</button></header>
   <form>
     <p class="method-current" data-method-current-label></p>
-    <fieldset class="method-options"><legend class="cascade-sr-only">Способ настройки моста</legend>
+    <fieldset class="method-options"><legend class="cascade-sr-only">Способ настройки каскада</legend>
       <label class="method-card"><input type="radio" name="cascadeMethod" value="panel" checked><svg aria-hidden="true"><use href="#cascade-server"/></svg><strong>Через панели</strong><span>Панель установлена на каждом сервере. Выбираете готовые ноды, добавленные по токену.</span><em>Два или три сервера</em></label>
       <label class="method-card"><input type="radio" name="cascadeMethod" value="ssh"><svg aria-hidden="true"><use href="#cascade-route"/></svg><strong>По SSH без второй панели</strong><span>Панель остаётся на зарубежном VPS. RU-сервер настраивается по IP, SSH-порту и паролю root.</span><em>RU-вход → зарубежный выход</em></label>
     </fieldset>

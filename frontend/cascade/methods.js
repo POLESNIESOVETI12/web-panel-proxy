@@ -17,12 +17,12 @@
   }
   function draw(){
     const method=chosen(),running=active(),conflict=running!=='direct'&&method!==running;
-    form.querySelector('[data-method-current-label]').textContent='Текущий способ: '+({direct:'прямое подключение',panel:'мост через панели',ssh:'RU-вход по SSH'}[running]);
+    form.querySelector('[data-method-current-label]').textContent='Текущий способ: '+({direct:'прямое подключение',panel:'каскад через панели',ssh:'RU-вход по SSH'}[running]);
     form.querySelector('[data-method-flow]').textContent=method==='ssh'?'Клиент → RU-сервер → этот зарубежный VPS → интернет':'Клиент → эта панель на входе → ноды с панелью → интернет';
     form.querySelector('[data-method-explanation]').textContent=method==='ssh'?'На RU достаточно IP и SSH-доступа. Выход в интернет выполняет зарубежный сервер с этой панелью.':'Откройте эту настройку на входном сервере. Добавьте выходную и, при необходимости, промежуточную ноду в разделе «Ноды».';
     const unavailable=method==='ssh'&&current?.protocol==='vless'&&current.route!=='direct';
     warning.hidden=!conflict&&!unavailable;
-    warning.textContent=unavailable?'SSH-вход доступен для прямого VLESS-подключения.':conflict?'Сначала отключите текущий мост в его настройках, затем выберите другой способ.':'';
+    warning.textContent=unavailable?'SSH-вход доступен для прямого VLESS-подключения.':conflict?'Сначала отключите текущий каскад в его настройках, затем выберите другой способ.':'';
     currentButton.hidden=!conflict;next.disabled=conflict||unavailable;
     drafts.set(current.id,method);
   }
@@ -30,6 +30,7 @@
     if(moving)return;current=records.get(id);
     if(!current)return;
     if(!data.standalone&&from===base&&snapshot()!==baseline){window.showPanelToast?.('Сначала сохраните основные настройки подключения.','error');return;}
+    if(data.sshOnly||current.route==='reality'||['awg20','awg31'].includes(current.protocol)){await window.wppSSHCascade?.open(from);return;}
     dialog.querySelector('[data-method-connection]').textContent=current.name;
     const method=drafts.get(id)||(active()==='direct'?'panel':active());
     radios.forEach(input=>{input.checked=input.value===method;});draw();await switchDialog(from,dialog);
@@ -45,7 +46,7 @@
   if(!data.standalone){
   const launch=document.createElement('div');launch.className='cascade-tabs cascade-launch-tabs';launch.setAttribute('role','group');launch.setAttribute('aria-label','Разделы настроек подключения');
   const main=document.createElement('button');main.type='button';main.className='selected';main.textContent='Основное';
-  const button=document.createElement('button');button.type='button';button.textContent='Мост';button.addEventListener('click',()=>open(base));
+  const button=document.createElement('button');button.type='button';button.textContent='Каскад';button.addEventListener('click',()=>open(base));
   launch.append(main,button);base.querySelector('.dialog-head').insertAdjacentElement('afterend',launch);
   new MutationObserver(()=>{if(base.open){launch.hidden=!records.has(original.elements.id.value);queueMicrotask(()=>{baseline=snapshot();});}}).observe(base,{attributes:true,attributeFilter:['open']});
   }else{

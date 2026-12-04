@@ -66,7 +66,7 @@ def _occupied_udp_ports():
     return {int(m.group(1)) for m in re.finditer(r"[:.](\d{1,5})\s", proc.stdout or "")}
 
 
-def _allocate_port(users, requested_port=None):
+def _allocate_port(users, requested_port=None, retiring_port=None):
     used = {int(u.get("backend_port", 0)) for u in users if u.get("protocol") in PROTOCOLS}
     occupied = _occupied_udp_ports()
     if requested_port not in (None, "", 0, "0"):
@@ -74,7 +74,7 @@ def _allocate_port(users, requested_port=None):
         except (TypeError, ValueError): raise RuntimeError("Invalid AWG UDP port")
         if port < PORT_FIRST or port > PORT_LAST:
             raise RuntimeError("AWG UDP port must be between 52000 and 52999")
-        if port in used or port in occupied:
+        if port in used or (port in occupied and port != retiring_port):
             raise RuntimeError("AWG UDP port %d is already in use" % port)
         return port
     for port in range(PORT_FIRST, PORT_LAST + 1):
@@ -143,7 +143,7 @@ def _parameters(protocol):
     return values
 
 
-def new_user(protocol, users, uid, requested_port=None):
+def new_user(protocol, users, uid, requested_port=None, retiring_port=None):
     if protocol not in PROTOCOLS:
         raise RuntimeError("Unsupported AWG protocol")
     network = ipaddress.ip_network(_allocate_network(users))
@@ -162,7 +162,7 @@ def new_user(protocol, users, uid, requested_port=None):
         "preshared_key": _key("genpsk"),
         "server_private_key": server_private,
         "server_public_key": _public(server_private),
-        "backend_port": _allocate_port(users, requested_port),
+        "backend_port": _allocate_port(users, requested_port, retiring_port),
         "awg_network": str(network),
         "address": str(list(network.hosts())[1]) + "/32",
         "server_address": str(list(network.hosts())[0]) + "/30",
@@ -359,8 +359,13 @@ def sync(users):
             raise RuntimeError("AWG interface started with an unsafe MTU")
 
 
-def client_config(user, endpoint, name="AWG", allowed_ips=None):
+def client_config(user, endpoint, name="AWG", allowed_ips=None, connection=None):
     _validate_user(user)
+    endpoint_port=int(user['backend_port'])
+    if connection:
+        from wpp_ssh_cascade import apply_client
+        route=apply_client({'address':endpoint,'port':endpoint_port},connection)
+        endpoint=route['address'];endpoint_port=route['port']
     # Amnezia enables its site-based split tunnelling controls only for a
     # complete dual-stack route written with this exact separator.
     routes = allowed_ips if isinstance(allowed_ips, list) and allowed_ips else ["0.0.0.0/0", "::/0"]
@@ -379,7 +384,7 @@ def client_config(user, endpoint, name="AWG", allowed_ips=None):
     lines.extend(_parameter_lines(user["awg_parameters"]))
     lines.extend(["", "[Peer]", "PublicKey = " + user["server_public_key"],
                   "PresharedKey = " + user["preshared_key"],
-                  "Endpoint = %s:%d" % (endpoint, int(user["backend_port"])),
+                  "Endpoint = %s:%d" % (endpoint, endpoint_port),
                   "AllowedIPs = " + ", ".join(normalized), "PersistentKeepalive = 25", ""])
     return "\n".join(lines)
 

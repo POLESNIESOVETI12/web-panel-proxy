@@ -103,6 +103,27 @@ def _command_ok(result, description):
         raise FirewallError(detail)
 
 
+def _allow_port(spec):
+    result = _run("ufw", "allow", spec, "comment", COMMENT)
+    _command_ok(result, "Could not add UFW rule " + spec)
+
+
+def prepare_https():
+    """Permit the panel's HTTPS port before Caddy requests a certificate."""
+    if not enabled():
+        return False
+    spec = "443/tcp"
+    if not _present(spec, _existing()):
+        previous = _load()
+        _allow_port(spec)
+        # Keep all existing WPP rules and routes. The panel reconciles them
+        # later, when the complete connection registry is available.
+        if spec not in previous["rules"]:
+            previous["rules"].append(spec)
+        _save(previous)
+    return True
+
+
 def reconcile(*, tcp=(), udp=(), routes=()):
     """Make WPP-owned UFW rules equal to the requested rules.
 
@@ -134,8 +155,7 @@ def reconcile(*, tcp=(), udp=(), routes=()):
     for spec in sorted(desired_rules):
         if _present(spec, added):
             continue
-        result = _run("ufw", "allow", spec, "comment", COMMENT)
-        _command_ok(result, "Could not add UFW rule " + spec)
+        _allow_port(spec)
         owned_rules.add(spec)
     for iface, output in sorted(desired_routes):
         if (iface, output) in owned_routes:

@@ -6,7 +6,6 @@ All mutating functions are called under the existing manager process lock.
 """
 import copy
 import hashlib
-import wpp_cdn
 import http.client
 import ipaddress
 import json
@@ -41,7 +40,7 @@ def clean_plan(raw=None):
         raise CascadeError('Некорректные параметры цепочки серверов.')
     mode = raw.get('mode', 'direct')
     if mode not in ('direct', 'two', 'three'):
-        raise CascadeError('Неизвестный режим моста.')
+        raise CascadeError('Неизвестный режим каскада.')
     ids = raw.get('nodes', [])
     count = {'direct': 0, 'two': 1, 'three': 2}[mode]
     if (not isinstance(ids, list) or len(ids) != count or
@@ -67,11 +66,11 @@ def load(path):
     except FileNotFoundError:
         return empty_state()
     except (OSError, ValueError) as exc:
-        raise CascadeError('Файл мостов повреждён. Проверьте настройки сервера.') from exc
+        raise CascadeError('Файл каскадов повреждён. Проверьте настройки сервера.') from exc
     if (not isinstance(state, dict) or state.get('schema') != 1 or
             not isinstance(state.get('entries'), dict) or not isinstance(state.get('relays'), dict) or
             not isinstance(state.get('garbage'), list)):
-        raise CascadeError('Некорректный формат файла мостов.')
+        raise CascadeError('Некорректный формат файла каскадов.')
     return state
 
 
@@ -93,11 +92,14 @@ def save(path, value):
             pass
 
 
+from wpp_ip_mode import is_ip, is_reality
+
+
 def hostname(value):
     try:
         return urlsplit(nodes_api.normalize_url('https://' + str(value))).hostname
     except nodes_api.NodeError as exc:
-        raise CascadeError('Для моста требуется публичный домен с HTTPS.') from exc
+        raise CascadeError('Для каскада требуется публичный домен с HTTPS.') from exc
 
 
 def endpoint(raw, with_key=True):
@@ -110,12 +112,15 @@ def endpoint(raw, with_key=True):
         raise CascadeError('Некорректный путь или порт VLESS на ноде.')
     result = {'host': host, 'port': 443, 'path': path}
     if with_key:
-        try:
-            key = str(uuid.UUID(str(raw.get('uuid', ''))))
-        except ValueError as exc:
-            raise CascadeError('Некорректный служебный ключ моста.') from exc
-        result['uuid'] = key
+        result['uuid'] = relay_key(raw.get('uuid'))
     return result
+
+
+def relay_key(value):
+    try:
+        return str(uuid.UUID(str(value)))
+    except ValueError as exc:
+        raise CascadeError('Некорректный служебный ключ каскада.') from exc
 
 
 def outbound(tag, target):
@@ -138,9 +143,9 @@ def hysteria_outbound(tag, host, port, key, server_name=None):
                                'hysteriaSettings': {'version': 2, 'auth': key}}}
 
 
-def relay_record(request, local_host):
+def relay_record(request, local_host, *, allow_ip_probe=False):
     if not isinstance(request, dict):
-        raise CascadeError('Некорректный запрос моста.')
+        raise CascadeError('Некорректный запрос каскада.')
     chain_id, revision = request.get('chain_id', ''), request.get('revision', '')
     hosts, position = request.get('hosts'), request.get('position')
     if (not isinstance(chain_id, str) or not re.fullmatch(r'[a-f0-9]{32}', chain_id) or
@@ -148,10 +153,13 @@ def relay_record(request, local_host):
             not isinstance(hosts, list) or len(hosts) not in (2, 3) or
             type(position) is not int or not 1 <= position < len(hosts)):
         raise CascadeError('Некорректный состав цепочки.')
-    hosts = [hostname(value) for value in hosts]
-    if len(set(hosts)) != len(hosts) or hosts[position] != hostname(local_host):
-        raise CascadeError('Цепочка содержит повторный сервер или неверную ноду.')
     target = request.get('next')
+    ip_probe = (allow_ip_probe and is_ip(local_host) and hosts == ['health.invalid', local_host]
+                and position == 1 and target is None)
+    if not ip_probe:
+        hosts = [hostname(value) for value in hosts]
+        if len(set(hosts)) != len(hosts) or hosts[position] != hostname(local_host):
+            raise CascadeError('Цепочка содержит повторный сервер или неверную ноду.')
     if position == len(hosts) - 1:
         if target is not None:
             raise CascadeError('У выходного сервера не должно быть следующего участка.')
@@ -161,7 +169,7 @@ def relay_record(request, local_host):
             raise CascadeError('Следующий сервер не совпадает со схемой цепочки.')
         nodes_api.resolve_public(target['host'])
     # UUID is validated without accepting any transport settings from the caller.
-    key = endpoint({'host': hosts[position], 'path': '/cascade', 'uuid': request.get('uuid')})['uuid']
+    key = relay_key(request.get('uuid'))
     rid = chain_id + '-' + revision + '-' + str(position)
     return {'id': rid, 'uuid': key, 'email': 'cascade:' + rid,
             'hosts': hosts, 'next': target, 'created_at': int(time.time())}
@@ -172,11 +180,11 @@ def relay_clients(state, protocol='vless'):
     for rid, relay in state['relays'].items():
         if (not re.fullmatch(r'[a-f0-9]{32}-[a-f0-9]{16}-[12]', rid) or
                 not isinstance(relay, dict) or relay.get('id') != rid or relay.get('email') != 'cascade:' + rid):
-            raise CascadeError('Служебное подключение моста повреждено.')
+            raise CascadeError('Служебное подключение каскада повреждено.')
         try:
             key = str(uuid.UUID(relay['uuid']))
         except (KeyError, ValueError, TypeError) as exc:
-            raise CascadeError('Служебный ключ моста повреждён.') from exc
+            raise CascadeError('Служебный ключ каскада повреждён.') from exc
         hosts = relay.get('hosts', [])
         position = int(rid[-1])
         if (not isinstance(hosts, list) or len(hosts) not in (2, 3) or position >= len(hosts) or
@@ -186,7 +194,7 @@ def relay_clients(state, protocol='vless'):
             if relay['next'] is not None:
                 raise CascadeError('Выходной сервер содержит лишний участок.')
         elif endpoint(relay['next'])['host'] != hosts[position + 1]:
-            raise CascadeError('Следующий участок моста повреждён.')
+            raise CascadeError('Следующий участок каскада повреждён.')
         probe_protocol = relay.get('probe_protocol', 'vless')
         if probe_protocol not in ENTRY_PROTOCOLS or (probe_protocol != 'vless' and not relay.get('probe_only')):
             raise CascadeError('Некорректный протокол служебного подключения.')
@@ -255,15 +263,7 @@ def overlay(config, state, registry, users, secrets_for_user):
 
 
 def listener_hash(inbound):
-    stream = copy.deepcopy(inbound.get('streamSettings', {}))
-    settings = stream.get('xhttpSettings', {})
-    compatible = wpp_cdn.direct_extra()
-    # This exact preset keeps old path/session/method framing. Preserve the
-    # existing bridge pin across updates; all other transport edits stay pinned.
-    if stream.get('network') == 'xhttp' and all(settings.get(key) == value for key, value in compatible.items()):
-        for key in compatible:
-            if key != 'mode': settings.pop(key, None)
-    return hashlib.sha256(json.dumps(stream, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(inbound.get('streamSettings', {}), sort_keys=True).encode()).hexdigest()
 
 
 def mutate_relay(path, request, local_host, apply, delete=False, local_endpoint=None, local_listener_hash=None, probe_connection=None, probe_protocol='vless', probe_target=None):
@@ -277,7 +277,8 @@ def mutate_relay(path, request, local_host, apply, delete=False, local_endpoint=
             return {'ok': True, 'id': rid}
         del after['relays'][rid]
     else:
-        relay = relay_record(request, local_host)
+        relay = relay_record(request, local_host, allow_ip_probe=(
+            probe_connection is not None and probe_protocol == 'hysteria' and probe_target is None))
         if probe_connection is not None:
             # Only trusted local code sets this argument; Node API JSON cannot.
             relay.update(probe_only=True,probe_connection=str(probe_connection),probe_protocol=probe_protocol)
@@ -291,10 +292,10 @@ def mutate_relay(path, request, local_host, apply, delete=False, local_endpoint=
         existing = after['relays'].get(rid)
         if existing:
             if any(existing.get(key) != relay.get(key) for key in ('uuid', 'email', 'hosts', 'next')):
-                raise CascadeError('Эта ревизия моста уже содержит другие настройки.')
+                raise CascadeError('Эта ревизия каскада уже содержит другие настройки.')
             return {'ok': True, 'id': rid}
         if len(after['relays']) >= MAX_RELAYS:
-            raise CascadeError('На сервере достигнут лимит служебных участков моста.')
+            raise CascadeError('На сервере достигнут лимит служебных участков каскада.')
         after['relays'][rid] = relay
     save(path, after)
     try:
@@ -317,17 +318,16 @@ def check_relay_listener(config, state, direct_tag):
             continue
         pinned = relay.get('local_endpoint')
         if pinned and endpoint(pinned, with_key=False)['path'] != path:
-            raise CascadeError('Вход VLESS используется другими мостами. Сначала отключите эти цепочки на их входных серверах, затем измените путь XHTTP.')
-        raw_hash = hashlib.sha256(json.dumps(inbound.get('streamSettings', {}), sort_keys=True).encode()).hexdigest()
-        if relay.get('listener_hash') and relay['listener_hash'] not in (listener_hash(inbound), raw_hash):
-            raise CascadeError('Параметры транспорта VLESS используются другими мостами. Сначала отключите эти цепочки на их входных серверах.')
+            raise CascadeError('Вход VLESS используется другими каскадами. Сначала отключите эти цепочки на их входных серверах, затем измените путь XHTTP.')
+        if relay.get('listener_hash') and relay['listener_hash'] != listener_hash(inbound):
+            raise CascadeError('Параметры транспорта VLESS используются другими каскадами. Сначала отключите эти цепочки на их входных серверах.')
 
 
 class Controller:
     def __init__(self, state_path, registry_path, nodes_path, local_host, apply,
                  probe, request=nodes_api.request, verify_entry=None):
         self.path, self.registry_path, self.nodes_path = state_path, registry_path, nodes_path
-        self.host = hostname(local_host)
+        self.host = local_host if is_ip(local_host) else hostname(local_host)
         self.apply_runtime, self.probe, self.request = apply, probe, request
         self.verify_entry = verify_entry
         self.journal = str(state_path) + '.transaction'
@@ -362,6 +362,8 @@ class Controller:
         os.unlink(self.journal)
 
     def _prepare(self, cid, plan):
+        if is_ip(self.host):
+            raise CascadeError('Для каскада между панелями добавьте домен.')
         nodes = {node['id']: node for node in nodes_api.load_nodes(self.nodes_path)}
         selected = []
         for nid in plan['nodes']:
@@ -377,9 +379,9 @@ class Controller:
             try:
                 report = self.request(node, 'GET', nodes_api.API_PREFIX + '/cascade/status', timeout=25)
             except nodes_api.NodeError as exc:
-                raise CascadeError('Нода ' + host + ' недоступна или не поддерживает мост. Проверьте её доступность и установите эту версию панели на всех участках.') from exc
+                raise CascadeError('Нода ' + host + ' недоступна или не поддерживает каскад. Проверьте её доступность и установите эту версию панели на всех участках.') from exc
             if CAPABILITY not in report.get('capabilities', []):
-                raise CascadeError('Обновите все выбранные ноды до версии с поддержкой моста.')
+                raise CascadeError('Обновите все выбранные ноды до версии с поддержкой каскада.')
             description = endpoint(report.get('endpoint'), with_key=False)
             if description['host'] != host:
                 raise CascadeError('Домен VLESS не совпадает с доменом выбранной ноды.')
@@ -402,7 +404,7 @@ class Controller:
                        'position': position, 'uuid': key, 'next': target}
             result = self.request(selected[index], 'POST', nodes_api.API_PREFIX + '/cascade/prepare', payload, timeout=65)
             if result.get('id') != rid:
-                raise CascadeError('Нода не подтвердила применение участка моста.')
+                raise CascadeError('Нода не подтвердила применение участка каскада.')
             target = {**descriptions[index], 'uuid': key}
         return target, peers
 
@@ -414,6 +416,8 @@ class Controller:
         if not current or current.get('protocol') not in ENTRY_PROTOCOLS:
             raise CascadeError('Сначала создайте входное подключение VLESS или Hysteria2 на этой панели.')
         plan = clean_plan(request.get('cascade'))
+        if is_reality(current) and plan['mode']!='direct':
+            raise CascadeError('Для VLESS REALITY настройте каскад через SSH.')
         if current.get('config',{}).get('ssh_entry') and plan['mode']!='direct':
             raise CascadeError('Сначала отключите SSH-вход RU у этого подключения.')
         candidate = copy.deepcopy(registry)
@@ -552,7 +556,7 @@ def exit_information(port, fetch=https_via_socks):
             if not isinstance(country,str) or not re.fullmatch(r'[A-Z]{2}',country):country=None
             return {'exit_ip':str(parsed),'country_code':country,'exit_checked_at':int(time.time())}
         except (OSError,ValueError,TypeError,http.client.HTTPException):continue
-    return {'exit_ip':None,'country_code':None,'exit_error':'Не удалось определить IP и страну через мост.'}
+    return {'exit_ip':None,'country_code':None,'exit_error':'Не удалось определить IP и страну через каскад.'}
 
 
 def probe(xray_binary, target, client_outbound=None, details=False):

@@ -1,6 +1,7 @@
 """Panel-only HTML helpers. No public subscription request may render admin data."""
 import html
 import time
+from wpp_subscriptions import public_url as subscription_public_url
 
 
 def esc(value):
@@ -27,7 +28,7 @@ def subscription_ui(subs, path, domain, csrf, traffic, human_bytes):
     cards = []
     for sub in subs:
         sid = esc(sub['id'])
-        url = 'https://' + domain + '/wpp-sub/' + sub['token']
+        url = subscription_public_url(domain, sub)
         active = sum(not d.get('revoked') for d in sub['devices'])
         limit = sub['max_devices']
         total = sum(int(traffic.get(uid, {}).get('up', 0)) + int(traffic.get(uid, {}).get('down', 0))
@@ -102,3 +103,10 @@ def preview_document(source, externalize):
     # behave as they will on the published static site.
     csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
     return '<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + csp + '">' + source
+
+
+def thumbnail_document(source):
+    """Static, isolated miniature. No scripts, forms or network requests run."""
+    csp = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    freeze = '<style>html,body{overflow:hidden!important}*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}</style>'
+    return '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + csp + '">' + freeze + source

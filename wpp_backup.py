@@ -16,8 +16,8 @@ MAX_ARCHIVE = 16 * 1024 * 1024
 MAX_UNPACKED = 32 * 1024 * 1024
 MAX_FILES = 512
 
-# Only logical, portable state is exported. Runtime counters, logs, binaries,
-# certificates and systemd units are deliberately excluded.
+# Portable state includes cumulative traffic: quota and first-use baselines
+# must travel with it. Logs, binaries, certificates and units are excluded.
 ROOTS = {
     "config": Path("/etc/web-proxy-panel"),
     "panel": Path("/var/lib/tproxy-panel"),
@@ -25,10 +25,10 @@ ROOTS = {
 }
 PANEL_FILES = {
     "api.key", "custom-presets.json", "data.json", "location.json",
-    "nodes.json", "routing.json", "site-draft.html", "site-source.html",
+    "nodes.json", "routing.json", "site-draft.html", "site-source.html", "traffic.json",
 }
 CONFIG_FILES = {"connections.json", "version-data.json", "mtproxy-secrets", "primary-secret",
-                "users.json", "xray-path", "cascades.json", "ssh-cascades.json", "cascade-ops.json"}
+                "users.json", "xray-path", "cascades.json", "ssh-cascades.json", "cascade-ops.json", "smartdns.json", "reality.json"}
 CONFIG_DIRS = {"openflux", "awg"}
 REQUIRED = {"state/config/primary-secret", "state/config/users.json",
             "state/panel/data.json", "state/site/index.html"}
@@ -63,8 +63,8 @@ def _source_files():
 
 
 def export_bytes(version=""):
-    if any((ROOTS['config']/name).exists() for name in ('cascades.json.transaction','ssh-cascades.json.transaction')):
-        raise BackupError('Дождитесь завершения настройки моста и повторите скачивание копии.')
+    if any((ROOTS['config']/name).exists() for name in ('cascades.json.transaction','ssh-cascades.json.transaction','smartdns.json.transaction')):
+        raise BackupError('Дождитесь завершения применения настроек служб и повторите скачивание копии.')
     files = []
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:

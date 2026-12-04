@@ -52,6 +52,10 @@ CADDY_OWNED=0
 CADDY_SHARED=0
 XRAY_USER_OWNED=0
 XRAY_GROUP_OWNED=0
+SMARTDNS_USER_OWNED=0
+SMARTDNS_GROUP_OWNED=0
+[[ -e /etc/web-proxy-panel/smartdns-user-owned ]] && SMARTDNS_USER_OWNED=1
+[[ -e /etc/web-proxy-panel/smartdns-group-owned ]] && SMARTDNS_GROUP_OWNED=1
 MITA_USER_OWNED=0
 MITA_GROUP_OWNED=0
 HYSTERIA_UFW_OWNED=0
@@ -89,6 +93,7 @@ fi
 echo "Stopping services..."
 wpp_progress 10 "Остановка служб"
 for unit in \
+  web-panel-proxy-smartdns.service \
   web-panel-proxy-web-update.service \
   web-panel-proxy-auto-update.timer web-panel-proxy-auto-update.service \
   web-panel-proxy-component-update.service \
@@ -165,6 +170,7 @@ if [[ "$((CADDY_OWNED + CADDY_SHARED))" -gt 0 && -n "$DOMAIN" && -f /etc/caddy/C
 import re,sys
 source,target,domain=sys.argv[1:]
 text=open(source,encoding="utf-8").read()
+text=re.sub(r"(?m)\n[ \t]*# WPP SMARTDNS ([A-Z]+) BEGIN\n.*?^[ \t]*# WPP SMARTDNS \1 END\n","",text,flags=re.S)
 text=re.sub(r"(?ms)\n[ \t]*# WPP HYSTERIA SERVERS BEGIN\n.*?^[ \t]*# WPP HYSTERIA SERVERS END","",text)
 text=re.sub(r"(?ms)^[ \t]*# WPP HYSTERIA PROTOCOLS BEGIN\n"
             r"(?:([ \t]*)# WPP HYSTERIA PREVIOUS ([^\n]+)\n)?"
@@ -260,6 +266,7 @@ for unit in /etc/systemd/system/web-panel-proxy-openflux-*.service; do
   rm -f -- "$unit"
 done
 rm -f -- \
+  /etc/systemd/system/web-panel-proxy-smartdns.service \
   /etc/systemd/system/web-panel-proxy-web-update.service \
   /etc/systemd/system/web-panel-proxy-auto-update.service \
   /etc/systemd/system/web-panel-proxy-auto-update.timer \
@@ -297,6 +304,7 @@ rm -f -- \
   /usr/local/sbin/web-proxy-panelctl \
   /usr/local/sbin/web-proxy-panel-user-firewall \
   /usr/local/sbin/web-panel-proxy-sync-tls \
+  /usr/local/sbin/web-panel-proxy-domain \
   /usr/local/sbin/web-panel-proxy-awg-run \
   /usr/local/sbin/web-panel-proxy-awg-up \
   /usr/local/sbin/web-panel-proxy-awg-down \
@@ -310,6 +318,7 @@ rm -f -- \
   /usr/local/libexec/web-proxy-user-backend.py
 
 rm -rf -- \
+  /usr/local/lib/web-panel-proxy-updater \
   /var/lib/web-panel-proxy-update \
   /var/lib/web-panel-proxy-components \
   /etc/systemd/system/mtproxy.service.d \
@@ -369,6 +378,8 @@ fi
 id mtproxy >/dev/null 2>&1 && userdel mtproxy 2>/dev/null || true
 id tproxy >/dev/null 2>&1 && userdel tproxy 2>/dev/null || true
 id wpp-openflux >/dev/null 2>&1 && userdel wpp-openflux 2>/dev/null || true
+[[ "$SMARTDNS_USER_OWNED" == 1 ]] && id wpp-smartdns >/dev/null 2>&1 && userdel wpp-smartdns 2>/dev/null || true
+[[ "$SMARTDNS_GROUP_OWNED" == 1 ]] && getent group wpp-smartdns >/dev/null 2>&1 && groupdel wpp-smartdns 2>/dev/null || true
 [[ "$XRAY_USER_OWNED" == 1 ]] && id xray >/dev/null 2>&1 && userdel xray 2>/dev/null || true
 [[ "$XRAY_GROUP_OWNED" == 1 ]] && getent group xray >/dev/null 2>&1 && groupdel xray 2>/dev/null || true
 [[ "$MITA_USER_OWNED" == 1 ]] && rm -rf -- /var/lib/mita

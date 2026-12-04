@@ -418,6 +418,12 @@ def _vless_outbound(link):
         raise RoutingError("Маршрутизация поддерживается только для VLESS.")
     query = parse_qs(parsed.query)
     one = lambda key, default="": query.get(key, [default])[0]
+    if one("security") == "reality":
+        return {"tag":"proxy","protocol":"vless","settings":{"vnext":[{
+            "address":parsed.hostname,"port":parsed.port or 443,"users":[{
+                "id":unquote(parsed.username),"encryption":one("encryption","none"),"flow":one("flow")}] }]},
+            "streamSettings":{"network":"raw","security":"reality","realitySettings":{
+                "serverName":one("sni"),"fingerprint":one("fp","chrome"),"password":one("pbk"),"shortId":one("sid")}}}
     extra = {}
     if one("extra"):
         try:
@@ -496,14 +502,14 @@ def failover_xray_config(links, profile=None, name="WPP · Автоперекл�
     automatically considers it again after recovery.
     """
     outbounds = []
-    for index, link in enumerate(links, 1):
+    for link in links:
         if not isinstance(link, str) or urlparse(link).scheme.lower() not in ("vless", "hysteria2", "hy2"):
             continue
         try:
             outbound = _proxy_outbound(link)
         except RoutingError:
             continue
-        outbound["tag"] = "proxy-%d" % index
+        outbound["tag"] = "proxy-%d" % len(outbounds)
         outbounds.append(outbound)
     if not outbounds:
         raise RoutingError("Для автоматического переключения нет поддерживаемых подключений.")
@@ -523,10 +529,12 @@ def failover_xray_config(links, profile=None, name="WPP · Автоперекл�
         if rule.get("outboundTag") == "proxy":
             rule.pop("outboundTag", None)
             rule["balancerTag"] = "auto"
-    costs = [{"regexp": False, "match": "proxy-%d" % index, "value": float((index - 1) * 10)}
-             for index in range(1, len(outbounds) + 1)]
+    primary = outbounds[0]["tag"]
+    # Xray reads the number in a matched tag when value is zero. proxy-0
+    # therefore has zero cost while healthy; reserves use their measured RTT.
+    costs = [{"regexp": True, "match": "^" + primary + "$", "value": 0}]
     routing["balancers"] = [{
-        "tag": "auto", "selector": ["proxy-"], "fallbackTag": "proxy-1",
+        "tag": "auto", "selector": ["proxy-"], "fallbackTag": primary,
         "strategy": {"type": "leastLoad", "settings": {
             "expected": 1, "maxRTT": "3s", "tolerance": 0.5, "costs": costs,
         }},
@@ -640,7 +648,7 @@ def subscription_xray_configs(links, values, name_prefix="WPP"):
     return result
 
 
-def subscription_xray_configs_by_link(entries, name_prefix="WPP"):
+def subscription_xray_configs_by_link(entries):
     """Build Xray profiles while keeping routing attached to its connection.
 
     ``entries`` contains ``(link, profile-or-None)`` pairs. A missing profile
@@ -655,8 +663,7 @@ def subscription_xray_configs_by_link(entries, name_prefix="WPP"):
         if not isinstance(link, str) or urlparse(link).scheme.lower() not in ("vless", "hysteria2", "hy2"):
             continue
         parsed = urlparse(link)
-        label = unquote(parsed.fragment).strip() or f"Сервер {index}"
-        name = str(name_prefix) + " · " + label
+        name = unquote(parsed.fragment).strip() or f"Сервер {index}"
         try:
             if isinstance(profile, dict) and profile.get("enabled", True):
                 result.append(xray_config(link, profile, name))
