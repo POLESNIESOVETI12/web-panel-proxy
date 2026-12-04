@@ -16,7 +16,7 @@ import wpp_external_subscriptions as external_subs
 from wpp_awg import PROTOCOLS as AWG_PROTOCOLS
 from wpp_subscriptions import IMPORT_PROTOCOLS, SUBSCRIPTION_PROTOCOLS, PROTOCOL_NAMES, CREDENTIAL_LABELS, CUSTOM_ID_PATTERN, public_url as subscription_public_url
 
-VERSION = '3.0.2'
+VERSION = '3.0.3'
 
 
 def esc(value): return html.escape(str(value), quote=True)
@@ -1344,7 +1344,14 @@ def nodes_ui(nodes, local, connection_token, path, csrf):
 <div class="node-card-meta"><div><span>Версия</span><strong>{esc(node.get('version','—'))}</strong></div><div><span>Подключения</span><strong>VLESS · Hysteria2</strong></div></div>
 <form class="node-rename" method="post" action="{esc(path)}/node-action">{hidden(csrf,operation='rename',id=node.get('id',''))}
 <label>Название ноды в Happ<input name="alias" value="{esc(node.get('alias',''))}" maxlength="40" placeholder="Например, Home VPN"></label><button>Сохранить название</button></form>
-<form class="node-remove" method="post" action="{esc(path)}/node-action" data-confirm="Удалить ноду из этой панели?"><input type="hidden" name="csrf" value="{esc(csrf)}"><input type="hidden" name="operation" value="delete"><input type="hidden" name="id" value="{esc(node.get('id',''))}"><button class="danger">Удалить ноду</button></form></article>''')
+<form class="node-remove" method="post" action="{esc(path)}/node-action" data-confirm="Удалить ноду из этой панели и выданные через неё профили?">{hidden(csrf,operation='delete',id=node.get('id',''))}<button class="danger">Удалить ноду</button></form>
+<details class="note node-recovery"><summary>Восстановление ноды</summary>
+<p>После переустановки ноды на том же домене вставьте её новый токен.</p>
+<form method="post" action="{esc(path)}/node-action">{hidden(csrf,operation='replace-token',id=node.get('id',''))}
+<label>Новый Node API token <input name="connection_token" type="password" required maxlength="521" autocomplete="off" spellcheck="false"></label>
+<button type="submit">Обновить токен</button></form>
+<form class="node-remove" method="post" action="{esc(path)}/node-action" data-confirm="Удалить связь с нодой из этой панели? Ранее выданные ключи на удалённом сервере могут остаться активными.">{hidden(csrf,operation='forget-local',id=node.get('id',''))}<button type="submit" class="danger">Отвязать только здесь</button></form>
+</details></article>''')
     local_flag=node_flag_image(local.get('country_code','UN'),path)
     country_options=node_country_select(local)
     local_country=local.get('country_name','Сервер')
@@ -2588,6 +2595,7 @@ CSS += """
 .node-rename{margin-top:12px}
 .node-rename label{display:block;margin:0 0 6px}
 .node-rename input,.node-connect-card input[name="alias"]{margin-top:4px}
+.node-recovery{margin-top:10px}.node-recovery summary{cursor:pointer}.node-recovery p{margin:8px 0}.node-recovery input{margin:4px 0 8px}
 .node-card-name h2,.local-node-head h2{overflow-wrap:anywhere}
 """
 CSS += """

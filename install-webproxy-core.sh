@@ -8,7 +8,7 @@ export GIT_TERMINAL_PROMPT=0
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL=/dev/null
 
-VERSION="${WEB_PANEL_PROXY_PACKAGE_VERSION:-3.0.2}"
+VERSION="${WEB_PANEL_PROXY_PACKAGE_VERSION:-3.0.3}"
 PACKAGE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="/root/tproxy-server"
 SITE_INPUT="/opt/tproxy-site"
@@ -495,8 +495,8 @@ else
     caddy_version="2.11.4"
     caddy_sha512="8220d1f013b6f27510247b2360c9e0ca9f018feebd82515f07635318b34ff9777ccc8fd0b6e6f2486ce3a33fe389fbb7db12d05baa474f4587509fb4f5ebf1c9"
 
-    caddy_archive="$(mktemp /tmp/caddy-linux-amd64.XXXXXX.tar.gz)"
-    caddy_directory="$(mktemp -d /tmp/caddy-linux-amd64.XXXXXX)"
+    caddy_archive="$(mktemp "${TMPDIR:-/var/tmp}/caddy-linux-amd64.XXXXXX.tar.gz")"
+    caddy_directory="$(mktemp -d "${TMPDIR:-/var/tmp}/caddy-linux-amd64.XXXXXX")"
 
     curl --fail --silent --show-error --location \
         --proto '=https' --proto-redir '=https' --tlsv1.2 \
@@ -607,8 +607,8 @@ go_sha256="5c2c3b16caefa1d968a94c1daca04a7ca301a496d9b086e17ad77bb81393f053"
 if [[ -x "/opt/go${go_version}/bin/go" ]]; then
     go_binary="/opt/go${go_version}/bin/go"
 else
-    go_archive="$(mktemp /tmp/go-linux-amd64.XXXXXX.tar.gz)"
-    go_directory="$(mktemp -d /tmp/go-linux-amd64.XXXXXX)"
+    go_archive="$(mktemp "${TMPDIR:-/var/tmp}/go-linux-amd64.XXXXXX.tar.gz")"
+    go_directory="$(mktemp -d "${TMPDIR:-/var/tmp}/go-linux-amd64.XXXXXX")"
 
     curl --fail --silent --show-error --location \
         --proto '=https' --proto-redir '=https' --tlsv1.2 \
@@ -697,7 +697,7 @@ chown root:mtproxy /etc/mtproxy/mtproxy.env
 chmod 0640 /etc/mtproxy/mtproxy.env
 
 echo "      Installing service files..."
-CANONICAL_CADDY="$(mktemp /tmp/web-panel-proxy-caddy.XXXXXX)"
+CANONICAL_CADDY="$(mktemp "${TMPDIR:-/var/tmp}/web-panel-proxy-caddy.XXXXXX")"
 install -m 0600 "$REPO_DIR/deploy/Caddyfile" "$CANONICAL_CADDY"
 sed -i \
     -e "s#{\$TPROXY_HOSTNAME}#$DOMAIN#g" \

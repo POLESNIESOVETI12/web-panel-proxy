@@ -383,11 +383,20 @@ def request(node, method, path, payload=None, timeout=8):
     return value
 
 
+def verified_node_metadata(candidate):
+    status = request(candidate, 'GET', API_PREFIX + '/status')
+    reported_url = normalize_url('https://' + str(status.get('domain', '')).strip().lower())
+    if reported_url != candidate['url']:
+        raise NodeError('Домен в токене не совпадает с доменом, который сообщила нода.')
+    capabilities = status.get('capabilities')
+    return {**location(status.get('location')), 'version': str(status.get('version', ''))[:32],
+            'capabilities': [value for value in (capabilities if isinstance(capabilities, list) else [])
+                             if isinstance(value, str) and len(value) < 64]}
+
+
 def add_node(path, request_data):
     alias = node_alias(request_data.get('alias'))
     nodes = load_nodes(path)
-    if len(nodes) >= MAX_NODES:
-        raise NodeError('Достигнут лимит из %d нод.' % MAX_NODES)
     bundled = str(request_data.get('connection_token', '')).strip()
     if bundled:
         details = parse_connection_token(bundled)
@@ -399,20 +408,29 @@ def add_node(path, request_data):
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
         raise NodeError('Некорректный API-токен ноды.')
     if any(node.get('url') == url for node in nodes):
-        raise NodeError('Эта нода уже добавлена.')
+        raise NodeError('Эта нода уже добавлена. Откройте её карточку и выберите «Обновить токен».')
+    if len(nodes) >= MAX_NODES:
+        raise NodeError('Достигнут лимит из %d нод.' % MAX_NODES)
     candidate = {'url': url, 'token': token}
-    status = request(candidate, 'GET', API_PREFIX + '/status')
-    reported_url = normalize_url('https://' + str(status.get('domain', '')).strip().lower())
-    if reported_url != url:
-        raise NodeError('Домен в токене не совпадает с доменом, который сообщила нода.')
-    loc = location(status.get('location'))
-    node = {'id': secrets.token_hex(8), 'url': url, 'token': token, **loc, 'enabled': True}
+    node = {'id': secrets.token_hex(8), **candidate, **verified_node_metadata(candidate), 'enabled': True}
     if alias:
         node['alias'] = alias
-    node['version'] = str(status.get('version', ''))[:32]
-    node['capabilities'] = [value for value in status.get('capabilities', [])
-                            if isinstance(value, str) and len(value) < 64]
     nodes.append(node)
+    save_nodes(path, nodes)
+    return public_node(node)
+
+
+def replace_node_token(path, node_id, connection_token):
+    nodes = load_nodes(path)
+    node = next((item for item in nodes if item.get('id') == node_id), None)
+    if node is None:
+        raise NodeError('Нода не найдена.')
+    candidate = parse_connection_token(connection_token)
+    if candidate['url'] != node['url']:
+        raise NodeError('Новый токен должен быть выдан для домена этой ноды.')
+    metadata = verified_node_metadata(candidate)
+    metadata.pop('alias', None)
+    node.update(metadata, token=candidate['token'])
     save_nodes(path, nodes)
     return public_node(node)
 

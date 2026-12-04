@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Safe in-place updater for WEB PANEL PROXY V 3.0.2.
+# Safe in-place updater for WEB PANEL PROXY V 3.0.3.
 set -Eeuo pipefail
 umask 077
 
@@ -48,8 +48,8 @@ REQUESTED_REF="${WEB_PANEL_PROXY_REF:-}"
 RELEASE_REF="$REQUESTED_REF"
 LOCAL_SOURCE=""
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-CONTROLLER_VERSION="3.0.2"
-CONTROLLER_REVISION=2026120405
+CONTROLLER_VERSION="3.0.3"
+CONTROLLER_REVISION=2026120503
 CONTROLLER_DIR=/usr/local/lib/web-panel-proxy-updater
 CONTROLLER_ENTRY=/usr/local/sbin/web-panel-proxy-update
 CONTROLLER_UNINSTALL=/usr/local/sbin/web-panel-proxy-uninstall
@@ -179,7 +179,7 @@ if [[ -z "$REQUESTED_REF" && $# == 0 && -s "$SCRIPT_DIR/install-panel.sh" && -s 
 fi
 if [[ "${1:-}" == "--local" || "$AUTO_LOCAL" == 1 ]]; then
     LOCAL_SOURCE="$SCRIPT_DIR"
-    RELEASE_REF="v3.0.2"
+    RELEASE_REF="v3.0.3"
     for file in install-panel.sh update.sh uninstall-web-proxy.sh repair-landing-pages.sh panel-logo.png THIRD-PARTY-NOTICES.md wpp_subscriptions.py wpp_external_subscriptions.py wpp_subscription_dashboard.py wpp_panel_extras.py wpp_ui.py wpp_metrics.py wpp_update.py wpp_nodes.py wpp_openflux.py wpp_awg.py wpp_awg_bridge.py wpp_ip_mode.py wpp_domain_web.py wpp_extra_protocols.py wpp_firewall.py wpp_components.py wpp_cdn.py wpp_cdn_doctor.py wpp_connections.py wpp_backup.py wpp_routing.py wpp_presets.py wpp_cascade.py wpp_cascade_ui.py wpp_ssh_cascade.py wpp_ssh_cascade_ui.py wpp_ssh_relay_agent.py wpp_cascade_ops.py wpp_cascade_ops_ui.py wpp_access.py wpp_update_data.py frontend/cascade/editor.css frontend/cascade/editor.html frontend/cascade/production.js frontend/cascade/methods.css frontend/cascade/methods.html frontend/cascade/methods.js; do
         [[ -s "$LOCAL_SOURCE/$file" ]] || { echo "Incomplete local archive: $file is missing." >&2; exit 1; }
     done
@@ -220,7 +220,7 @@ exec 9>/run/lock/web-panel-proxy.lock
 flock -n 9 || die "Another WEB PANEL PROXY install, update or removal is already running."
 
 echo "============================================================"
-echo "     WEB PANEL PROXY V 3.0.2 — SAFE UPDATE"
+echo "     WEB PANEL PROXY V 3.0.3 — SAFE UPDATE"
 echo "============================================================"
 echo "Users, administrator password, panel URL and site HTML will be retained."
 wpp_progress_start "Проверка установленной версии"
@@ -279,65 +279,52 @@ else
     [[ -s "$PRIMARY_SECRET" ]] || die "Primary Secret is missing from the existing panel installation."
 fi
 
+WORK_DIR="$(mktemp -d /var/tmp/web-panel-proxy-update.XXXXXX)" ||
+    die "Не удалось создать рабочую папку обновления в /var/tmp. Проверьте свободное место и права доступа."
+BACKUP="$WORK_DIR/rollback"
+TEMP_DIR="$WORK_DIR/work"
+export TMPDIR="$WORK_DIR/tmp"
 TRAFFIC_WAS_RUNNING=0
+CASCADE_WAS_RUNNING=0
+PANEL_WAS_RUNNING=0
+early_finish() {
+    local code=$?
+    if [[ "$TRAFFIC_WAS_RUNNING" == 1 ]]; then systemctl start web-proxy-panel-traffic.timer || true; fi
+    if [[ "$CASCADE_WAS_RUNNING" == 1 ]]; then systemctl start web-panel-proxy-cascade-monitor.timer || true; fi
+    if [[ "$PANEL_WAS_RUNNING" == 1 ]]; then systemctl start tproxy-panel.service || true; fi
+    rm -rf -- "$WORK_DIR"
+    wpp_progress_finish "$code"
+}
+trap early_finish EXIT
+mkdir -- "$BACKUP" "$TEMP_DIR" "$TMPDIR"
 systemctl is-active --quiet web-proxy-panel-traffic.timer && TRAFFIC_WAS_RUNNING=1
 systemctl stop web-proxy-panel-traffic.timer web-proxy-panel-traffic.service 2>/dev/null || true
-CASCADE_WAS_RUNNING=0
 systemctl is-active --quiet web-panel-proxy-cascade-monitor.timer && CASCADE_WAS_RUNNING=1
 systemctl stop web-panel-proxy-cascade-monitor.timer web-panel-proxy-cascade-monitor.service 2>/dev/null || true
 # Pause the HTTP writer before taking a snapshot of subscription slots/keys.
 # Proxy services keep running. Recover the panel if snapshot/download fails.
-PANEL_WAS_RUNNING=0
 if systemctl is-active --quiet tproxy-panel.service; then
     PANEL_WAS_RUNNING=1
     systemctl stop tproxy-panel.service
 fi
-BACKUP="$(mktemp -d /tmp/web-panel-proxy-rollback.XXXXXX)"
-chmod 0700 "$BACKUP"
-early_finish() { local code=$?; if [[ "$TRAFFIC_WAS_RUNNING" == 1 ]]; then systemctl start web-proxy-panel-traffic.timer || true; fi; if [[ "$CASCADE_WAS_RUNNING" == 1 ]]; then systemctl start web-panel-proxy-cascade-monitor.timer || true; fi; if [[ "$PANEL_WAS_RUNNING" == 1 ]]; then systemctl start tproxy-panel.service || true; fi; rm -rf -- "${BACKUP:-}"; wpp_progress_finish "$code"; }
-trap early_finish EXIT
 BACKUP_ITEMS=()
 for item in /usr/local/lib/web-panel-proxy-updater /usr/local/sbin/web-panel-proxy-update /usr/local/sbin/web-panel-proxy-domain /opt/tproxy-panel /opt/web-panel-proxy /opt/MTProxy /usr/local/bin/caddy /usr/local/bin/tproxy-server /usr/local/bin/amneziawg-go /usr/local/bin/awg /usr/local/bin/awg-quick /usr/local/sbin/web-proxy-panelctl /usr/local/sbin/web-proxy-panel-user-firewall /usr/local/sbin/web-panel-proxy-sync-tls /usr/local/sbin/web-panel-proxy-awg-run /usr/local/sbin/web-panel-proxy-awg-up /usr/local/sbin/web-panel-proxy-awg-down /usr/local/sbin/web-proxy-panel-update /usr/local/sbin/web-panel-proxy-uninstall /usr/local/sbin/WPP /usr/local/sbin/wpp /etc/systemd/system/tproxy-panel.service /etc/systemd/system/tproxy-panel.service.d/go-runtime.conf /etc/systemd/system/web-panel-proxy-web-update.service.d/go-runtime.conf /etc/systemd/system/web-panel-proxy-auto-update.service.d/go-runtime.conf /etc/systemd/system/web-panel-proxy-awg@.service.d/go-runtime.conf /etc/systemd/system/web-proxy-panel-firewall.service /etc/systemd/system/web-proxy-panel-traffic.service /etc/systemd/system/web-proxy-panel-traffic.timer /etc/systemd/system/web-panel-proxy-xray.service /etc/systemd/system/web-panel-proxy-openflux.service /etc/systemd/system/web-panel-proxy-awg@.service /etc/systemd/system/web-panel-proxy-sync-tls.service /etc/systemd/system/web-panel-proxy-sync-tls.timer /etc/systemd/system/web-panel-proxy-component-update.service /etc/systemd/system/tproxy-server.service /etc/systemd/system/mtproxy.service /etc/systemd/system/caddy.service.d/tproxy.conf /etc/caddy/Caddyfile /etc/tproxy-server /etc/mtproxy /etc/mita /etc/web-panel-proxy-xray /etc/sysctl.d/90-web-panel-proxy-awg.conf /var/lib/web-panel-proxy-xray /var/lib/web-panel-proxy-components /var/lib/tproxy-panel /etc/web-proxy-panel /srv/tproxy-site; do
     [[ -e "$item" ]] && BACKUP_ITEMS+=("$item")
-    [[ -e "$item" ]] && cp -a --parents "$item" "$BACKUP"
 done
 for item in /usr/local/bin/caddy-naive /usr/local/bin/mita-wpp /etc/systemd/system/web-panel-proxy-naive.service /etc/systemd/system/web-panel-proxy-mieru.service /etc/systemd/system/web-panel-proxy-mieru@.service; do
     [[ -e "$item" ]] || continue
     BACKUP_ITEMS+=("$item")
-    cp -a --parents "$item" "$BACKUP"
 done
 shopt -s nullglob
 for item in /etc/systemd/system/web-proxy-user-*.service /etc/systemd/system/web-panel-proxy-web-update.service /etc/systemd/system/web-panel-proxy-auto-update.service /etc/systemd/system/web-panel-proxy-auto-update.timer /etc/systemd/system/web-panel-proxy-metrics.service /etc/systemd/system/web-panel-proxy-metrics.timer /etc/systemd/system/web-panel-proxy-cascade-monitor.service /etc/systemd/system/web-panel-proxy-cascade-monitor.timer /etc/systemd/system/web-panel-proxy-smartdns.service; do
     [[ -e "$item" ]] || continue
     BACKUP_ITEMS+=("$item")
-    cp -a --parents "$item" "$BACKUP"
 done
 shopt -u nullglob
-tar --numeric-owner -cpf "$BACKUP/state.tar" "${BACKUP_ITEMS[@]}"
+tar --numeric-owner -cpf "$BACKUP/state.tar" "${BACKUP_ITEMS[@]}" ||
+    die "Не удалось создать снимок для отката. Проверьте свободное место в /var/tmp и сообщения tar."
 echo "Temporary rollback snapshot prepared. It will be deleted automatically."
 wpp_progress 15 "Временный откат подготовлен"
-
-# The experimental 3.0 Go cutover used systemd drop-ins to replace the Python
-# commands.  A normal Python release must remove those overrides; otherwise
-# systemd keeps starting the old Go binary even though every panel file was
-# successfully updated.  The files are already in the rollback snapshot above.
-GO_RUNTIME_DROPINS=(
-    /etc/systemd/system/tproxy-panel.service.d/go-runtime.conf
-    /etc/systemd/system/web-panel-proxy-web-update.service.d/go-runtime.conf
-    /etc/systemd/system/web-panel-proxy-auto-update.service.d/go-runtime.conf
-    /etc/systemd/system/web-panel-proxy-awg@.service.d/go-runtime.conf
-)
-GO_RUNTIME_REMOVED=0
-for dropin in "${GO_RUNTIME_DROPINS[@]}"; do
-    if [[ -e "$dropin" ]]; then
-        rm -f -- "$dropin"
-        GO_RUNTIME_REMOVED=1
-    fi
-done
-if [[ "$GO_RUNTIME_REMOVED" == 1 ]]; then
-    systemctl daemon-reload
-    echo "Experimental Go runtime overrides disabled; returning to the Python panel."
-fi
 
 HAD_FIREWALL_SERVICE=0
 [[ -e /etc/systemd/system/web-proxy-panel-firewall.service ]] && HAD_FIREWALL_SERVICE=1
@@ -402,6 +389,7 @@ HAD_UPDATE_UNINSTALL=0
 HAD_VERSION_DATA=0
 [[ -e /etc/web-proxy-panel/version-data.json ]] && HAD_VERSION_DATA=1
 UPDATE_COMMITTED=0
+ROLLBACK_INCOMPLETE=0
 rollback_update() {
     local code="$1"
     [[ "$UPDATE_COMMITTED" == 1 || "$code" == 0 ]] && return 0
@@ -409,7 +397,9 @@ rollback_update() {
     systemctl stop web-panel-proxy-smartdns.service web-panel-proxy-cascade-monitor.timer web-panel-proxy-cascade-monitor.service tproxy-panel.service web-proxy-panel-firewall.service web-proxy-panel-traffic.timer web-proxy-panel-traffic.service web-panel-proxy-metrics.timer web-panel-proxy-metrics.service web-panel-proxy-xray.service web-panel-proxy-openflux.service web-panel-proxy-naive.service web-panel-proxy-mieru.service web-panel-proxy-sync-tls.timer web-panel-proxy-auto-update.timer web-panel-proxy-auto-update.service 2>/dev/null || true
     for unit in $(systemctl list-units --all 'web-panel-proxy-awg@*.service' --no-legend 2>/dev/null | awk '{print $1}'); do systemctl stop "$unit" 2>/dev/null || true; done
     for unit in $(systemctl list-units --all 'web-panel-proxy-mieru@*.service' --no-legend 2>/dev/null | awk '{print $1}'); do systemctl stop "$unit" 2>/dev/null || true; done
-    tar --numeric-owner -xpf "$BACKUP/state.tar" -C / 2>/dev/null || true
+    if ! tar --numeric-owner -xpf "$BACKUP/state.tar" -C /; then
+        ROLLBACK_INCOMPLETE=1
+    fi
     [[ "$HAD_VERSION_DATA" == 1 ]] || rm -f -- /etc/web-proxy-panel/version-data.json
     [[ "$HAD_UPDATE_CONTROLLER" == 1 ]] || rm -rf -- /usr/local/lib/web-panel-proxy-updater
     [[ "$HAD_UPDATE_ENTRY" == 1 ]] || rm -f -- /usr/local/sbin/web-panel-proxy-update
@@ -551,7 +541,11 @@ rollback_update() {
             else systemctl stop "$unit" 2>/dev/null || true; fi
         done < "$TEMP_DIR/suspended-units"
     fi
-    echo "Previous files restored; the temporary snapshot will now be removed." >&2
+    if [[ "$ROLLBACK_INCOMPLETE" == 1 ]]; then
+        echo "Откат файлов не завершён. Снимок для восстановления сохранён в $BACKUP/state.tar" >&2
+    else
+        echo "Previous files restored; the temporary snapshot will now be removed." >&2
+    fi
 }
 
 if ! command -v git >/dev/null 2>&1; then
@@ -580,13 +574,15 @@ if [[ -z "$REQUESTED_REF" && "$CURRENT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.+~-
 fi
 fi
 
-TEMP_DIR="$(mktemp -d /tmp/web-panel-proxy-update.XXXXXX)"
 finish() {
     local code=$?
     trap - EXIT
     rollback_update "$code"
-    rm -rf "$TEMP_DIR"
-    rm -rf -- "$BACKUP"
+    if [[ "$ROLLBACK_INCOMPLETE" == 1 ]]; then
+        rm -rf -- "$TEMP_DIR" "$TMPDIR"
+    else
+        rm -rf -- "$WORK_DIR"
+    fi
     wpp_progress_finish "$code"
     exit "$code"
 }
@@ -716,6 +712,28 @@ EOF
 fi
 
 prepare_panel_release
+
+# The experimental 3.0 Go cutover used systemd drop-ins to replace the Python
+# commands.  A normal Python release must remove those overrides; otherwise
+# systemd keeps starting the old Go binary even though every panel file was
+# successfully updated.  The files are already in the rollback snapshot above.
+GO_RUNTIME_DROPINS=(
+    /etc/systemd/system/tproxy-panel.service.d/go-runtime.conf
+    /etc/systemd/system/web-panel-proxy-web-update.service.d/go-runtime.conf
+    /etc/systemd/system/web-panel-proxy-auto-update.service.d/go-runtime.conf
+    /etc/systemd/system/web-panel-proxy-awg@.service.d/go-runtime.conf
+)
+GO_RUNTIME_REMOVED=0
+for dropin in "${GO_RUNTIME_DROPINS[@]}"; do
+    if [[ -e "$dropin" ]]; then
+        rm -f -- "$dropin"
+        GO_RUNTIME_REMOVED=1
+    fi
+done
+if [[ "$GO_RUNTIME_REMOVED" == 1 ]]; then
+    systemctl daemon-reload
+    echo "Experimental Go runtime overrides disabled; returning to the Python panel."
+fi
 
 wpp_progress 60 "Установка компонентов панели"
 if [[ "$MIGRATING_LEGACY" == 1 ]]; then

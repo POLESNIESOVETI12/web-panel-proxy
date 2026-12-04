@@ -2,7 +2,7 @@
   <img src="panel-logo.png" alt="WEB PANEL PROXY" width="190">
 </p>
 
-<h1 align="center">WEB PANEL PROXY 3.0.2</h1>
+<h1 align="center">WEB PANEL PROXY 3.0.3</h1>
 
 WEB PANEL PROXY — панель для управления прокси и VPN на своём VPS. В ней можно выдавать подписки и отдельные профили, управлять доступом и смотреть статистику трафика.
 
@@ -32,10 +32,10 @@ wpp=$(curl -fsSL https://raw.githubusercontent.com/POLESNIESOVETI12/web-panel-pr
 
 ### Конкретная стабильная версия
 
-Передайте тег в конце команды. Команда ниже устанавливает 3.0.2.
+Передайте тег в конце команды. Команда ниже устанавливает 3.0.3.
 
 ```bash
-wpp=$(curl -fsSL https://raw.githubusercontent.com/POLESNIESOVETI12/web-panel-proxy/main/install.sh) && bash -c "$wpp" -- v3.0.2
+wpp=$(curl -fsSL https://raw.githubusercontent.com/POLESNIESOVETI12/web-panel-proxy/main/install.sh) && bash -c "$wpp" -- v3.0.3
 ```
 
 Установщик запускается после завершения загрузки и скачивает файлы выбранного тега с GitHub.
@@ -46,10 +46,10 @@ wpp=$(curl -fsSL https://raw.githubusercontent.com/POLESNIESOVETI12/web-panel-pr
 Если `git` отсутствует, выполните `apt-get update && apt-get install -y git ca-certificates`.
 
 ```bash
-git clone --depth 1 --branch v3.0.2 https://github.com/POLESNIESOVETI12/web-panel-proxy.git wpp-3.0.2
+git clone --depth 1 --branch v3.0.3 https://github.com/POLESNIESOVETI12/web-panel-proxy.git wpp-3.0.3
 ```
 
-После просмотра файлов запустите `bash wpp-3.0.2/install-final.sh` из той же папки, где выполнили команду загрузки.
+После просмотра файлов запустите `bash wpp-3.0.3/install-final.sh` из той же папки, где выполнили команду загрузки.
 
 </details>
 
@@ -85,10 +85,26 @@ git clone --depth 1 --branch v3.0.2 https://github.com/POLESNIESOVETI12/web-pane
 На сервере с установленной панелью выполните от `root`.
 
 ```bash
-/usr/local/sbin/web-panel-proxy-update --ref v3.0.2
+/usr/local/sbin/web-panel-proxy-update --ref v3.0.3
 ```
 
 Для выбора другой опубликованной версии откройте раздел **Обновления** в панели. Перед обновлением можно скачать резервную копию через **Настройки**. Копия содержит данные доступа, храните её в защищённом месте.
+
+### Если обновление прерывается из-за заполненного `/tmp`
+
+Скачайте скрипт 3.0.3 в `/var/tmp` и запустите от `root`. Так обновление сразу начнётся новым скриптом, который размещает свои рабочие файлы и снимок в `/var/tmp`. На этом разделе должно быть свободное место.
+
+```bash
+wpp_dir=$(mktemp -d /var/tmp/wpp-upgrade.XXXXXX) &&
+curl -fsSLo "$wpp_dir/update.sh" https://raw.githubusercontent.com/POLESNIESOVETI12/web-panel-proxy/v3.0.3/update.sh &&
+bash "$wpp_dir/update.sh" --ref v3.0.3
+```
+
+## Восстановление ноды
+
+Если нода на прежнем домене была переустановлена, скопируйте новый Node API token. На основной панели откройте **Ноды → карточка сервера → Восстановление ноды** и нажмите **Обновить токен** после вставки. Панель проверит токен и домен. Запись ноды, её имя и привязки в каскадах сохранятся. После этого обновите клиентские подписки.
+
+Если удалённый VPS недоступен и его нужно исключить, выберите **Отвязать только здесь**. Ранее выданные на ноде ключи могут остаться активными. Ноду из действующего каскада сначала уберите из его настроек.
 
 ## Удаление панели
 

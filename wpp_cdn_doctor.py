@@ -14,6 +14,36 @@ HOST_RE = re.compile(r"(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+
 PROVIDER_PORTS = {"beget": 10002, "selectel": 10003, "vk": 10004, "yandex": 10001, "timeweb": 10005, "custom": 10001}
 
 
+def caddy_probe_route():
+    return (
+        '    # WPP CDN PROBE BEGIN\n'
+        '    handle /__wpp_cdn_probe {\n'
+        '        header X-WPP-CDN-Probe "ok"\n'
+        '        header Cache-Control "no-store, no-cache, must-revalidate"\n'
+        '        header CDN-Cache-Control "no-store"\n'
+        '        header Pragma "no-cache"\n'
+        '        respond `{"ok":true,"service":"wpp-cdn-doctor"}` 200\n'
+        '    }\n'
+        '    # WPP CDN PROBE END\n\n'
+    )
+
+
+def remove_caddy_probe(text):
+    # Some installs renamed the legacy probe to avoid a matcher collision.
+    # Use its endpoint and paired handle to distinguish it from custom checks.
+    value = re.sub(
+        r'(?ms)^[ \t]*(?P<matcher>@(?:web_panel_cdn_probe|wpp_cdn_doctor_probe|web_panel_status_probe))'
+        r'[ \t]+path[ \t]+/__wpp_cdn_probe[ \t]*\n'
+        r'(?:[ \t]*\n)*[ \t]*handle[ \t]+(?P=matcher)[ \t]*\{[ \t]*\n'
+        r'.*?^[ \t]*\}[ \t]*\n?',
+        '', text,
+    )
+    return re.sub(
+        r'(?ms)^[ \t]*# WPP CDN PROBE BEGIN[ \t]*\n.*?^[ \t]*# WPP CDN PROBE END[ \t]*\n?',
+        '', value,
+    )
+
+
 def _managed_routes(xray_path):
     if not wpp_cdn.valid_path_root(xray_path):
         raise ValueError("Некорректный локальный путь XHTTP.")
@@ -23,15 +53,7 @@ def _managed_routes(xray_path):
     selectel_path = wpp_cdn.endpoint_path(xray_path, "selectel")
     vk_path = wpp_cdn.endpoint_path(xray_path, "vk")
     timeweb_path = wpp_cdn.endpoint_path(xray_path, "timeweb")
-    return (
-        '    @web_panel_cdn_probe path /__wpp_cdn_probe\n'
-        '    handle @web_panel_cdn_probe {\n'
-        '        header X-WPP-CDN-Probe "ok"\n'
-        '        header Cache-Control "no-store, no-cache, must-revalidate"\n'
-        '        header CDN-Cache-Control "no-store"\n'
-        '        header Pragma "no-cache"\n'
-        '        respond `{"ok":true,"service":"wpp-cdn-doctor"}` 200\n'
-        '    }\n\n'
+    return caddy_probe_route() + (
         '    # WPP XRAY ROUTES BEGIN\n'
         f'    @web_panel_vless_direct path {direct_path} {direct_path}/*\n'
         '    handle @web_panel_vless_direct {\n'
@@ -136,13 +158,7 @@ def connection_routes(text, xray_path, registry):
 
 def repair_caddy_text(text, xray_path):
     """Return an idempotently repaired Caddyfile without changing external CDN settings."""
-    value = str(text or "")
-    value = re.sub(
-        r'(?ms)^[ \t]*@web_panel_cdn_probe[ \t]+path[ \t]+/__wpp_cdn_probe[ \t]*\n'
-        r'[ \t]*handle[ \t]+@web_panel_cdn_probe[ \t]*\{[ \t]*\n'
-        r'.*?^[ \t]*\}[ \t]*\n?',
-        '', value,
-    )
+    value = remove_caddy_probe(str(text or ""))
     value = re.sub(
         r'\n?\s*# WPP XRAY ROUTES BEGIN\n.*?\n\s*# WPP XRAY ROUTES END\n?',
         '\n', value, flags=re.S,

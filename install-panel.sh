@@ -153,7 +153,7 @@ if [[ ! -x /usr/local/bin/amneziawg-go ]] || ! /usr/local/bin/amneziawg-go --ver
         GO_BIN="$(find /opt -maxdepth 3 -type f -path '/opt/go*/bin/go' -print -quit 2>/dev/null || true)"
         [[ -x "$GO_BIN" ]] || GO_BIN="$(command -v go || true)"
         [[ -x "$GO_BIN" ]] || die "Bundled AmneziaWG binary is missing or damaged and the Go compiler is unavailable."
-        AWG_GO_SOURCE="$(mktemp -d /tmp/wpp-awg-go.XXXXXX)"
+        AWG_GO_SOURCE="$(mktemp -d "${TMPDIR:-/var/tmp}/wpp-awg-go.XXXXXX")"
         git -C "$AWG_GO_SOURCE" init -q
         git -C "$AWG_GO_SOURCE" remote add origin https://github.com/amnezia-vpn/amneziawg-go.git
         git -C "$AWG_GO_SOURCE" fetch -q --depth 1 origin tag "$AWG_GO_VERSION"
@@ -176,8 +176,8 @@ if [[ ! -x /usr/local/bin/awg ]] || ! /usr/local/bin/awg --version 2>&1 | grep -
             apt-get -o DPkg::Lock::Timeout=600 update
             apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends unzip
         fi
-        AWG_TOOLS_ARCHIVE="$(mktemp /tmp/wpp-awg-tools.XXXXXX.zip)"
-        AWG_TOOLS_DIR="$(mktemp -d /tmp/wpp-awg-tools.XXXXXX)"
+        AWG_TOOLS_ARCHIVE="$(mktemp "${TMPDIR:-/var/tmp}/wpp-awg-tools.XXXXXX.zip")"
+        AWG_TOOLS_DIR="$(mktemp -d "${TMPDIR:-/var/tmp}/wpp-awg-tools.XXXXXX")"
         curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
             --retry 3 --retry-all-errors --connect-timeout 20 --output "$AWG_TOOLS_ARCHIVE" \
             "https://github.com/amnezia-vpn/amneziawg-tools/releases/download/${AWG_TOOLS_VERSION}/ubuntu-22.04-amneziawg-tools.zip"
@@ -297,7 +297,7 @@ if ! command -v tar >/dev/null 2>&1 || ! command -v xz >/dev/null 2>&1; then
 fi
 echo "${NAIVE_SHA256}  ${NAIVE_BUNDLED}" | sha256sum -c - >/dev/null || die "Bundled NaiveProxy component is missing or damaged."
 echo "${MIERU_SHA256}  ${MIERU_BUNDLED}" | sha256sum -c - >/dev/null || die "Bundled Mieru component is missing or damaged."
-EXTRA_TMP="$(mktemp -d /tmp/wpp-extra.XXXXXX)"
+EXTRA_TMP="$(mktemp -d "${TMPDIR:-/var/tmp}/wpp-extra.XXXXXX")"
 tar -xJf "$NAIVE_BUNDLED" -C "$EXTRA_TMP"
 tar -xzf "$MIERU_BUNDLED" -C "$EXTRA_TMP"
 install -o root -g root -m 0755 "$EXTRA_TMP/caddy-forwardproxy-naive/caddy" /usr/local/bin/caddy-naive
@@ -435,8 +435,8 @@ install -d -o root -g xray -m 0750 "${XRAY_CONFIG_DIR}/tls"
 install -d -o xray -g xray -m 0750 /var/lib/web-panel-proxy-xray
 XRAY_BASE_INSTALLED=0
 if [[ ! -x "$XRAY_BIN" ]] || ! "$XRAY_BIN" version >/dev/null 2>&1; then
-    XRAY_ARCHIVE="$(mktemp /tmp/web-panel-proxy-xray.XXXXXX.zip)"
-    XRAY_UNPACK="$(mktemp -d /tmp/web-panel-proxy-xray.XXXXXX)"
+    XRAY_ARCHIVE="$(mktemp "${TMPDIR:-/var/tmp}/web-panel-proxy-xray.XXXXXX.zip")"
+    XRAY_UNPACK="$(mktemp -d "${TMPDIR:-/var/tmp}/web-panel-proxy-xray.XXXXXX")"
     curl --fail --silent --show-error --location \
         --proto '=https' --proto-redir '=https' --tlsv1.2 \
         --retry 3 --retry-all-errors --connect-timeout 20 \
@@ -465,7 +465,7 @@ if [[ ! -x "$OPENFLUX_BIN" ]]; then
         OPENFLUX_DOWNLOAD="$OPENFLUX_BUNDLED"
         echo "      Using OpenFlux included with this release."
     else
-        OPENFLUX_DOWNLOAD="$(mktemp /tmp/web-panel-proxy-openflux.XXXXXX)"
+        OPENFLUX_DOWNLOAD="$(mktemp "${TMPDIR:-/var/tmp}/web-panel-proxy-openflux.XXXXXX")"
         curl --fail --silent --show-error --location \
             --proto '=https' --proto-redir '=https' --tlsv1.2 \
             --retry 3 --retry-all-errors --connect-timeout 20 \
@@ -528,9 +528,9 @@ XRAY_PATH="$(cat "$XRAY_PATH_FILE")"
 [[ "$XRAY_PATH" =~ ^/vless-[a-f0-9]{24}$ || "$XRAY_PATH" =~ ^/assets/[a-f0-9]{12}/[a-f0-9]{12}$ ]] || die "Stored VLESS path is invalid."
 
 if [[ "$UPDATING" == "1" ]]; then
-    echo "Updating WEB PANEL PROXY V 3.0.2..."
+    echo "Updating WEB PANEL PROXY V 3.0.3..."
 else
-    echo "Configuring WEB PANEL PROXY V 3.0.2..."
+    echo "Configuring WEB PANEL PROXY V 3.0.3..."
 fi
 INSTALL_CREDENTIALS="/etc/web-proxy-panel/install-credentials"
 if [[ "$UPDATING" == "1" ]]; then
@@ -2404,7 +2404,7 @@ DOMAIN="$(sed -n 's/^Environment=TPROXY_HOSTNAME=//p' /etc/systemd/system/caddy.
 DEST_DIR="/etc/web-panel-proxy-xray/tls"
 DEST_CERT="$DEST_DIR/domain.crt"
 DEST_KEY="$DEST_DIR/domain.key"
-LIVE_CERT="$(mktemp /tmp/wpp-live-certificate.XXXXXX)"
+LIVE_CERT="$(mktemp "${TMPDIR:-/var/tmp}/wpp-live-certificate.XXXXXX")"
 trap 'rm -f "$LIVE_CERT"' EXIT
 
 read_live_certificate() {
@@ -3505,7 +3505,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self.api_auth(): return
             if path==node_api.API_PREFIX+"/status":
                 loc=node_api.load_location(LOCATION_FILE)
-                self.send_json({"ok":True,"api_version":1,"version":"3.0.2","domain":DOMAIN,
+                self.send_json({"ok":True,"api_version":1,"version":"3.0.3","domain":DOMAIN,
                     "location":loc,"capabilities":["vless","hysteria","federation",cascade_store.CAPABILITY]}); return
             if path==node_api.API_PREFIX+"/cascade/health":
                 try:self.send_json(ctl_manager_json('cascade-health',{}))
@@ -4260,16 +4260,20 @@ class Handler(BaseHTTPRequestHandler):
                     if urlparse(candidate).hostname==DOMAIN:
                         raise node_api.NodeError("Нельзя добавить эту же панель как удалённую ноду.")
                     node_api.add_node(NODES_FILE,form)
-                elif operation=="delete":
+                elif operation=="replace-token":
+                    node_api.replace_node_token(NODES_FILE,form.get("id",""),form.get("connection_token",""))
+                elif operation in ("delete","forget-local"):
                     nodes=node_api.load_nodes(NODES_FILE); uid=form.get("id","")
                     registry=connection_store.load(CONNECTIONS_FILE)
                     if any(uid in cascade_store.clean_plan(item.get("config",{}).get("cascade"))["nodes"] for item in registry["connections"]):
                         raise node_api.NodeError("Эта нода используется в каскаде. Сначала измените цепочку подключения.")
                     selected=next((n for n in nodes if n.get("id")==uid),None)
                     if selected is None: raise node_api.NodeError("Нода не найдена.")
-                    # Revoke remotely before forgetting the only credential that
-                    # can remove controller-created profiles from this node.
-                    node_api.purge_profiles(selected)
+                    if operation=="delete":
+                        # Keep the credential if remote profile cleanup fails.
+                        try: node_api.purge_profiles(selected)
+                        except node_api.NodeError:
+                            raise node_api.NodeError("Нода не подтвердила удаление профилей. Обновите токен и повторите удаление или выберите «Отвязать только здесь».") from None
                     node_api.save_nodes(NODES_FILE,[n for n in nodes if n.get("id")!=uid])
                 elif operation=="location":
                     node_api.save_location(LOCATION_FILE,form)
@@ -4278,7 +4282,7 @@ class Handler(BaseHTTPRequestHandler):
                 else: raise node_api.NodeError("Неизвестная операция с нодой.")
                 self.redirect("/nodes")
             except node_api.NodeError as exc:
-                self.send_html(esc(str(exc)),400)
+                self.send_html(esc(str(exc))+f'<p><a href="{esc(PANEL_PATH)}/nodes">Вернуться к нодам</a></p>',400)
             return
 
         if path==PANEL_PATH+"/create-account":
@@ -4888,7 +4892,7 @@ fi
 echo "[4/6] Creating systemd service..."
 cat > "$SERVICE_FILE" <<EOF
 [Unit]
-Description=WEB PANEL PROXY V 3.0.2
+Description=WEB PANEL PROXY V 3.0.3
 After=network-online.target caddy.service tproxy-server.service mtproxy.service web-proxy-panel-firewall.service
 Wants=network-online.target
 Requires=web-proxy-panel-firewall.service
@@ -5052,7 +5056,7 @@ unlock_changes(){ flock -u 9 2>/dev/null || true; exec 9>&-; }
 
 show_info(){
     local d p version
-    d="$(domain)"; p="$(panel_path)"; version="$(cat /etc/web-proxy-panel/version 2>/dev/null || echo '3.0.2')"
+    d="$(domain)"; p="$(panel_path)"; version="$(cat /etc/web-proxy-panel/version 2>/dev/null || echo '3.0.3')"
     echo
     echo "============================================================"
     echo "                 WEB PANEL PROXY"
@@ -5129,8 +5133,8 @@ change_path(){
     new="/panel-$suffix"
     [[ "$new" != "$old" ]] || { echo "Этот путь уже используется."; return 1; }
     lock_changes
-    backup="$(mktemp /tmp/wpp-Caddyfile.XXXXXX)"
-    service_backup="$(mktemp /tmp/wpp-panel-service.XXXXXX)"
+    backup="$(mktemp "${TMPDIR:-/var/tmp}/wpp-Caddyfile.XXXXXX")"
+    service_backup="$(mktemp "${TMPDIR:-/var/tmp}/wpp-panel-service.XXXXXX")"
     cp -a "$CADDYFILE" "$backup"; cp -a "$SERVICE" "$service_backup"
     rollback_path(){
         cp -a "$backup" "$CADDYFILE"; cp -a "$service_backup" "$SERVICE"
@@ -5237,6 +5241,8 @@ test -s "$CADDYFILE" || die "Caddyfile is missing."
 python3 - "$CADDYFILE" "$PANEL_PATH" "$DOMAIN" "$ACME_EMAIL" "$XRAY_PATH" <<'PY'
 import re, sys
 from pathlib import Path
+sys.path.insert(0, "/opt/tproxy-panel")
+import wpp_cdn_doctor
 p, path, domain, email, xray_path = sys.argv[1:]
 s = Path(p).read_text(encoding="utf-8")
 if re.fullmatch(r"/vless-[a-f0-9]{24}", xray_path):
@@ -5267,15 +5273,7 @@ s = legacy_address.sub(lambda m:m.group("indent")+domain+" {",s,count=1)
 # Materialize the core Caddyfile placeholders before validation.
 s = s.replace("{$TPROXY_HOSTNAME}", domain)
 s = s.replace("{$ACME_EMAIL}", email)
-# The CDN doctor probe is a managed route.  Remove every older copy before
-# adding the canonical block below so updates remain idempotent.
-s = re.sub(
-    r'(?ms)^[ \t]*@web_panel_cdn_probe[ \t]+path[ \t]+/__wpp_cdn_probe[ \t]*\n'
-    r'[ \t]*handle[ \t]+@web_panel_cdn_probe[ \t]*\{[ \t]*\n'
-    r'.*?^[ \t]*\}[ \t]*\n?',
-    '',
-    s,
-)
+s = wpp_cdn_doctor.remove_caddy_probe(s)
 s = re.sub(
     r'\n\s*handle /wpp-sub/\*\s*\{\s*reverse_proxy 127\.0\.0\.1:8090\s*\}[ \t]*\n?',
     '\n', s, flags=re.S,
@@ -5334,15 +5332,8 @@ route = (
     "    handle /wpp-direct/* {\n"
     "        reverse_proxy 127.0.0.1:8090\n"
     "    }\n\n"
-    "    @web_panel_cdn_probe path /__wpp_cdn_probe\n"
-    "    handle @web_panel_cdn_probe {\n"
-    "        header X-WPP-CDN-Probe \"ok\"\n"
-    "        header Cache-Control \"no-store, no-cache, must-revalidate\"\n"
-    "        header CDN-Cache-Control \"no-store\"\n"
-    "        header Pragma \"no-cache\"\n"
-    "        respond `{\"ok\":true,\"service\":\"wpp-cdn-doctor\"}` 200\n"
-    "    }\n\n"
-    "    # WPP XRAY ROUTES BEGIN\n"
+    + wpp_cdn_doctor.caddy_probe_route()
+    + "    # WPP XRAY ROUTES BEGIN\n"
     "    @web_panel_vless_direct path " + direct_path + " " + direct_path + "/*\n"
     "    handle @web_panel_vless_direct {\n"
     "        reverse_proxy 127.0.0.1:10000 {\n"
@@ -5703,9 +5694,9 @@ fi
 echo
 echo "============================================================"
 if [[ "$UPDATING" == "1" ]]; then
-echo "          WEB PANEL PROXY V 3.0.2 UPDATED"
+echo "          WEB PANEL PROXY V 3.0.3 UPDATED"
 else
-echo "         WEB PANEL PROXY V 3.0.2 IS READY"
+echo "         WEB PANEL PROXY V 3.0.3 IS READY"
 fi
 echo "============================================================"
 echo
