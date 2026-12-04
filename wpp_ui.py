@@ -16,7 +16,7 @@ import wpp_external_subscriptions as external_subs
 from wpp_awg import PROTOCOLS as AWG_PROTOCOLS
 from wpp_subscriptions import IMPORT_PROTOCOLS, SUBSCRIPTION_PROTOCOLS, PROTOCOL_NAMES, CREDENTIAL_LABELS, CUSTOM_ID_PATTERN, public_url as subscription_public_url
 
-VERSION = '3.0.1'
+VERSION = '3.0.2'
 
 
 def esc(value): return html.escape(str(value), quote=True)

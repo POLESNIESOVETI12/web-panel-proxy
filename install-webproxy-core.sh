@@ -8,7 +8,7 @@ export GIT_TERMINAL_PROMPT=0
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL=/dev/null
 
-VERSION="${WEB_PANEL_PROXY_PACKAGE_VERSION:-3.0.1}"
+VERSION="${WEB_PANEL_PROXY_PACKAGE_VERSION:-3.0.2}"
 PACKAGE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="/root/tproxy-server"
 SITE_INPUT="/opt/tproxy-site"

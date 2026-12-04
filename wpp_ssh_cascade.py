@@ -255,22 +255,34 @@ class Controller:
         if node is None:
             match=next(((key,value) for key,value in state['servers'].items() if value.get('host')==host),None)
             if match:nid,node=match
+        confirmed_pin=raw.get('fingerprint')
+        if confirmed_pin not in (None,'') and (not isinstance(confirmed_pin,str) or
+                not re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}',confirmed_pin)):
+            raise SSHError('Некорректный SSH-отпечаток. Получите его заново и сверьте с консолью VPS.')
+        password=raw.get('password')
         if node is None:
             if len(state['servers'])>=64:raise SSHError('Достигнут лимит SSH-серверов каскада.')
-            if not re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}',str(raw.get('fingerprint',''))):
+            if not confirmed_pin:
                 raise SSHError('Сначала получите и проверьте SSH-отпечаток RU-сервера.')
             key=dependency().RSAKey.generate(3072);private=io.StringIO();key.write_private_key(private)
-            node={'host':host,'ssh_port':ssh_port,'fingerprint':str(raw['fingerprint']),'key':private.getvalue()}
+            node={'host':host,'ssh_port':ssh_port,'fingerprint':confirmed_pin,'key':private.getvalue()}
             with self.connect(host,ssh_port) as session:
-                session.auth(node['fingerprint'],password=raw.get('password'))
-                state['servers'][nid]=node;save(self.path,state)
+                session.auth(confirmed_pin,password=password)
                 bootstrap(session,state['panel_id'],key)
-        elif raw.get('password') or node['ssh_port']!=ssh_port:
-            key=dependency().RSAKey.from_private_key(io.StringIO(node['key']))
+            state['servers'][nid]=node;save(self.path,state)
+            return nid,node
+
+        trusted_pin=confirmed_pin or node['fingerprint']
+        if trusted_pin!=node['fingerprint'] and not password:
+            raise SSHError('SSH-ключ изменился. Сверьте новый отпечаток с консолью VPS и введите пароль root.')
+        if password or node['ssh_port']!=ssh_port:
             with self.connect(host,ssh_port) as session:
-                session.auth(node['fingerprint'],password=raw.get('password'),private_key=None if raw.get('password') else node['key'])
-                if raw.get('password'):bootstrap(session,state['panel_id'],key)
-            node['ssh_port']=ssh_port;save(self.path,state)
+                session.auth(trusted_pin,password=password,private_key=None if password else node['key'])
+                if password:
+                    key=dependency().RSAKey.from_private_key(io.StringIO(node['key']))
+                    bootstrap(session,state['panel_id'],key)
+            node={**node,'ssh_port':ssh_port,'fingerprint':trusted_pin}
+            state['servers'][nid]=node;save(self.path,state)
         return nid,node
 
     def health(self,node,rid):
@@ -384,6 +396,10 @@ class Controller:
             connection['config']['ssh_entry']={'server_id':hops[0]['server_id'],'host':first['host'],'port':ports[0]}
             desired=copy.deepcopy(state)
             desired['routes'][cid]={'server_id':hops[0]['server_id'],'config':hops[0]['config'],'hops':hops,'exit_ip':target}
+            if desired.get('garbage'):
+                active_servers={hop['server_id'] for hop in hops}
+                desired['garbage']=[peer for peer in desired['garbage']
+                                    if peer['id']!=rid or peer['server_id'] not in active_servers]
             if old:
                 for previous in self.hops(old):
                     old_node=state['servers'][previous['server_id']]
